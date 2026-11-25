@@ -1,0 +1,210 @@
+using FluentValidation;
+using FluentValidation.Results;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using PaymentInstructions.Application.Abstractions;
+using PaymentInstructions.Application.Activation;
+using PaymentInstructions.Application.Events.V1;
+using PaymentInstructions.Application.Options;
+using PaymentInstructions.Application.Retry;
+using PaymentInstructions.Domain.Inbox;
+using PaymentInstructions.Domain.PaymentInstructions;
+
+namespace PaymentInstructions.Application.Instructions;
+
+/// <summary>Turns Received inbox messages into Pending instructions, or rejects them with a reason.</summary>
+public sealed class CreateInstructionFromInboxHandler(
+    IInboxRepository inbox,
+    IPaymentInstructionRepository instructions,
+    IUnitOfWork unitOfWork,
+    IAnnuityEligibilityService eligibility,
+    IReferenceGenerator references,
+    IValidator<AnnuityActivatedV1> validator,
+    RetryBackoff backoff,
+    IOptions<ProcessingOptions> options,
+    TimeProvider timeProvider,
+    IPaymentInstructionMetrics metrics,
+    ILogger<CreateInstructionFromInboxHandler> logger)
+{
+    private const string EligibilityUnavailableCode = "ELIGIBILITY_UNAVAILABLE";
+    private const int RejectionAnnuityIdMaxLength = 50;
+
+    private readonly ProcessingOptions _options = options.Value;
+
+    public async Task<int> ProcessDueAsync(CancellationToken cancellationToken)
+    {
+        DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        IReadOnlyList<long> claimed = await inbox.ClaimDueAsync(_options.BatchSize, nowUtc, nowUtc + _options.ClaimDuration, cancellationToken);
+        if (claimed.Count == 0)
+        {
+            return 0;
+        }
+
+        logger.LogDebug("Instruction creator claimed {Count} inbox messages", claimed.Count);
+
+        int processed = 0;
+        foreach (long inboxMessageId in claimed)
+        {
+            try
+            {
+                if (await ProcessOneAsync(inboxMessageId, cancellationToken))
+                {
+                    processed++;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                unitOfWork.DiscardChanges();
+                metrics.RecordInboxProcessed(MetricOutcomes.Error);
+                logger.LogError(ex, "Could not process inbox message {InboxMessageId}; it stays Received and is retried", inboxMessageId);
+            }
+        }
+
+        return processed;
+    }
+
+    private async Task<bool> ProcessOneAsync(long inboxMessageId, CancellationToken cancellationToken)
+    {
+        InboxMessage? message = await inbox.GetAsync(inboxMessageId, cancellationToken);
+        if (message is null || message.Status != InboxMessageStatus.Received)
+        {
+            return false;
+        }
+
+        DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        AnnuityActivatedV1? activation = ActivationJson.TryDeserialize(message.Payload);
+
+        if (activation is null || message.EventId is null)
+        {
+            await RejectAsync(message, InboxRejectionReason.MalformedPayload, "Payload is not a valid AnnuityActivated JSON object with an eventId.", null, nowUtc, cancellationToken);
+            return true;
+        }
+
+        string? annuityId = BoundedAnnuityId(activation.AnnuityId);
+
+        if (activation.SchemaVersion != EventTypes.SchemaVersion)
+        {
+            await RejectAsync(message, InboxRejectionReason.UnsupportedSchemaVersion, $"schemaVersion {activation.SchemaVersion} is not supported.", annuityId, nowUtc, cancellationToken);
+            return true;
+        }
+
+        ValidationResult validation = await validator.ValidateAsync(activation, cancellationToken);
+        if (!validation.IsValid)
+        {
+            string detail = string.Join("; ", validation.Errors.Select(e => $"{e.PropertyName}: {e.ErrorMessage}"));
+            await RejectAsync(message, InboxRejectionReason.InvalidPayload, detail, annuityId, nowUtc, cancellationToken);
+            return true;
+        }
+
+        EligibilityResult eligibilityResult;
+        try
+        {
+            eligibilityResult = await eligibility.CheckAsync(activation.AnnuityId!, cancellationToken);
+        }
+        catch (EligibilityUnavailableException ex)
+        {
+            await RecordEligibilityUnavailableAsync(message, ex, nowUtc, cancellationToken);
+            return true;
+        }
+
+        if (eligibilityResult.Outcome == EligibilityOutcome.NotFound)
+        {
+            await RejectAsync(message, InboxRejectionReason.AnnuityNotFound, "Annuity is not known to the annuity domain.", annuityId, nowUtc, cancellationToken);
+            return true;
+        }
+
+        if (eligibilityResult.Outcome == EligibilityOutcome.NotEligible)
+        {
+            await RejectAsync(message, InboxRejectionReason.NotEligible, eligibilityResult.Reason ?? "Annuity is not eligible for payment.", annuityId, nowUtc, cancellationToken);
+            return true;
+        }
+
+        if (await instructions.HasActiveInstructionAsync(activation.AnnuityId!, cancellationToken))
+        {
+            await RejectAsync(message, InboxRejectionReason.ActiveInstructionExists, "Annuity already has an active payment instruction.", annuityId, nowUtc, cancellationToken);
+            return true;
+        }
+
+        await CreateInstructionAsync(message, activation, nowUtc, cancellationToken);
+        return true;
+    }
+
+    private async Task CreateInstructionAsync(InboxMessage message, AnnuityActivatedV1 activation, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        if (!PaymentFrequencyCodes.TryParse(activation.PaymentFrequency, out PaymentFrequency frequency))
+        {
+            throw new InvalidOperationException("The validator should have rejected an unknown payment frequency.");
+        }
+
+        string reference = await references.NextAsync(cancellationToken);
+
+        PaymentInstruction instruction = PaymentInstruction.Create(
+            new NewPaymentInstruction
+            {
+                Id = Guid.CreateVersion7(timeProvider.GetUtcNow()),
+                Reference = reference,
+                SourceEventId = message.EventId!.Value,
+                AnnuityId = activation.AnnuityId!,
+                ClientId = activation.ClientId!,
+                Amount = activation.PaymentAmount!.Value,
+                Frequency = frequency,
+                PaymentDay = activation.PaymentDay!.Value,
+                BankAccountId = activation.BankAccountId!,
+            },
+            nowUtc,
+            WorkerNames.InstructionCreator);
+
+        await instructions.AddAsync(instruction, cancellationToken);
+        message.MarkProcessed(instruction.Id, nowUtc);
+
+        // One transaction: the instruction, its audit row and outbox event, and the inbox row marked Processed.
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        metrics.RecordInboxProcessed(MetricOutcomes.Created);
+        logger.LogInformation(
+            "Created payment instruction {InstructionReference} for annuity {AnnuityId} from event {EventId}",
+            instruction.Reference,
+            instruction.AnnuityId,
+            message.EventId);
+    }
+
+    private async Task RejectAsync(
+        InboxMessage message,
+        InboxRejectionReason reason,
+        string detail,
+        string? annuityId,
+        DateTime nowUtc,
+        CancellationToken cancellationToken)
+    {
+        message.Reject(reason, detail, annuityId, nowUtc);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        metrics.RecordInboxProcessed(MetricOutcomes.Rejected);
+        logger.LogWarning(
+            "Rejected inbox message {InboxMessageId} (event {EventId}, annuity {AnnuityId}): {RejectionReason}",
+            message.Id,
+            message.EventId,
+            annuityId,
+            reason);
+    }
+
+    private async Task RecordEligibilityUnavailableAsync(InboxMessage message, EligibilityUnavailableException ex, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        DateTime nextAttemptAtUtc = nowUtc + backoff.DelayFor(message.ProcessingAttempts + 1);
+        message.RecordTransientFailure(EligibilityUnavailableCode, nowUtc, nextAttemptAtUtc, _options.MaxEligibilityAttempts);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (message.Status == InboxMessageStatus.Failed)
+        {
+            metrics.RecordInboxProcessed(MetricOutcomes.Failed);
+            logger.LogError(ex, "Eligibility unavailable for inbox message {InboxMessageId} after {Attempts} attempts; marked Failed for a person to resolve", message.Id, message.ProcessingAttempts);
+            return;
+        }
+
+        metrics.RecordInboxProcessed(MetricOutcomes.Retry);
+        logger.LogWarning(ex, "Eligibility unavailable for inbox message {InboxMessageId}; retry {Attempt} at {NextAttemptAtUtc}", message.Id, message.ProcessingAttempts, nextAttemptAtUtc);
+    }
+
+    private static string? BoundedAnnuityId(string? annuityId) =>
+        string.IsNullOrWhiteSpace(annuityId) || annuityId.Length > RejectionAnnuityIdMaxLength ? null : annuityId;
+}

@@ -1,0 +1,194 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using PaymentInstructions.Application.Abstractions;
+using PaymentInstructions.Application.Activation;
+using PaymentInstructions.Application.Instructions;
+using PaymentInstructions.Application.Options;
+using PaymentInstructions.Application.Tests.Fakes;
+using PaymentInstructions.Domain.Inbox;
+using PaymentInstructions.Domain.PaymentInstructions;
+
+namespace PaymentInstructions.Application.Tests.Instructions;
+
+public sealed class CreateInstructionFromInboxHandlerTests
+{
+    private readonly FakeInboxRepository _inbox = new();
+    private readonly FakePaymentInstructionRepository _instructions = new();
+    private readonly FakeUnitOfWork _unitOfWork;
+    private readonly FakeEligibilityService _eligibility = new();
+    private readonly FakeMetrics _metrics = new();
+    private readonly FakeTimeProvider _time = new(TestData.Now);
+
+    public CreateInstructionFromInboxHandlerTests()
+    {
+        _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_ValidEligibleActivation_CreatesPendingInstructionAndMarksInboxProcessed()
+    {
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(1, processed);
+        PaymentInstruction instruction = Assert.Single(_instructions.Instructions);
+        Assert.Equal("P-12345", instruction.Reference);
+        Assert.Equal(TestData.EventId, instruction.SourceEventId);
+        Assert.Equal("ANN-100245", instruction.AnnuityId);
+        Assert.Equal(18500.00m, instruction.Amount);
+        Assert.Equal(PaymentFrequency.Monthly, instruction.Frequency);
+        Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
+        Assert.Equal(InboxMessageStatus.Processed, message.Status);
+        Assert.Equal(instruction.Id, message.PaymentInstructionId);
+        Assert.Equal(1, _unitOfWork.SaveCount);
+        Assert.Single(_unitOfWork.SavedTransitions);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Created}"));
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_MalformedPayload_RejectsWithReason()
+    {
+        InboxMessage message = await ReceiveRaw("{broken", eventId: null);
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxMessageStatus.Rejected, message.Status);
+        Assert.Equal(InboxRejectionReason.MalformedPayload, message.RejectionReason);
+        Assert.Single(_unitOfWork.SavedRejections);
+        Assert.Empty(_instructions.Instructions);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Rejected}"));
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_UnsupportedSchemaVersion_Rejects()
+    {
+        InboxMessage message = await Receive(TestData.ValidActivation() with { SchemaVersion = 2 });
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxRejectionReason.UnsupportedSchemaVersion, message.RejectionReason);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_InvalidPayload_RejectsNamingTheFields()
+    {
+        InboxMessage message = await Receive(TestData.ValidActivation() with { PaymentDay = 31 });
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxRejectionReason.InvalidPayload, message.RejectionReason);
+        Assert.Contains(nameof(AnnuityActivatedV1.PaymentDay), message.RejectionDetail, StringComparison.Ordinal);
+        Assert.Equal("ANN-100245", _unitOfWork.SavedRejections.Single().AnnuityId);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_AnnuityNotEligible_Rejects()
+    {
+        _eligibility.Result = new EligibilityResult { Outcome = EligibilityOutcome.NotEligible, Reason = "Annuity is suspended." };
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxRejectionReason.NotEligible, message.RejectionReason);
+        Assert.Empty(_instructions.Instructions);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_AnnuityUnknown_Rejects()
+    {
+        _eligibility.Result = new EligibilityResult { Outcome = EligibilityOutcome.NotFound };
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxRejectionReason.AnnuityNotFound, message.RejectionReason);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_AnnuityAlreadyHasAnActiveInstruction_RejectsTheSecond()
+    {
+        _instructions.Instructions.Add(TestData.Instruction(reference: "P-1"));
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxRejectionReason.ActiveInstructionExists, message.RejectionReason);
+        Assert.Single(_instructions.Instructions);
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_EligibilityUnavailable_KeepsTheMessageAndRetriesLater()
+    {
+        _eligibility.Unavailable = true;
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
+        Assert.Equal(1, message.ProcessingAttempts);
+        Assert.Equal(TestData.Now.AddSeconds(10), message.NextAttemptAtUtc);
+        Assert.Empty(_instructions.Instructions);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Retry}"));
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_EligibilityUnavailablePastTheLimit_MarksTheMessageFailed()
+    {
+        _eligibility.Unavailable = true;
+        InboxMessage message = await Receive(TestData.ValidActivation());
+        CreateInstructionFromInboxHandler handler = Handler(maxEligibilityAttempts: 2);
+
+        await handler.ProcessDueAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await handler.ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(InboxMessageStatus.Failed, message.Status);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Failed}"));
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_SaveFails_DiscardsChangesCountsTheErrorAndCarriesOn()
+    {
+        await Receive(TestData.ValidActivation());
+        _unitOfWork.FailNextSaveWith = new ConcurrencyConflictException("unique index");
+
+        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(0, processed);
+        Assert.Equal(1, _unitOfWork.DiscardCount);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Error}"));
+    }
+
+    [Fact]
+    public async Task ProcessDueAsync_NothingDue_DoesNothing()
+    {
+        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+
+        Assert.Equal(0, processed);
+        Assert.Equal(0, _unitOfWork.SaveCount);
+    }
+
+    private CreateInstructionFromInboxHandler Handler(int maxEligibilityAttempts = 5) =>
+        new(
+            _inbox,
+            _instructions,
+            _unitOfWork,
+            _eligibility,
+            new SequenceReferenceGenerator(),
+            new AnnuityActivatedV1Validator(Microsoft.Extensions.Options.Options.Create(new ActivationValidationOptions())),
+            TestData.Backoff(),
+            TestData.Processing(maxEligibilityAttempts: maxEligibilityAttempts),
+            _time,
+            _metrics,
+            NullLogger<CreateInstructionFromInboxHandler>.Instance);
+
+    private Task<InboxMessage> Receive(AnnuityActivatedV1 activation) => ReceiveRaw(TestData.Json(activation), activation.EventId);
+
+    private async Task<InboxMessage> ReceiveRaw(string payload, Guid? eventId)
+    {
+        InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 0, _inbox.Messages.Count, payload, TestData.Now);
+        await _inbox.TryAddAsync(message, CancellationToken.None);
+        return message;
+    }
+}
