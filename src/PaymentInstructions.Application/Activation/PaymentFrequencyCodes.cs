@@ -29,6 +29,11 @@ public static class PaymentFrequencyCodes
         }
     }
 
+    public static PaymentFrequency FromCode(string code) =>
+        TryParse(code, out PaymentFrequency frequency)
+            ? frequency
+            : throw new ArgumentOutOfRangeException(nameof(code), code, "Unknown payment frequency code.");
+
     public static string ToCode(PaymentFrequency frequency) => frequency switch
     {
         PaymentFrequency.Monthly => Monthly,
