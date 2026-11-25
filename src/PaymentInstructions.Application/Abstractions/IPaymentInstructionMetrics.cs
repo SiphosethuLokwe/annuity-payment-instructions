@@ -24,4 +24,14 @@ public interface IPaymentInstructionMetrics
     void SetArchiveLastSuccess(DateTime atUtc);
 
     void RecordWorkerFailure(string worker);
+
+    void SetInstructionsByStatus(string status, int count);
+
+    void SetOldestUnknownAge(double seconds);
+
+    void RecordPaymentServiceCall(string operation, string outcome, double seconds);
+
+    void SetCircuitBreakerOpen(bool open);
+
+    void RecordConsumerError();
 }

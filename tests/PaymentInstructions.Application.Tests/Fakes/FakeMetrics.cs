@@ -34,5 +34,15 @@ internal sealed class FakeMetrics : IPaymentInstructionMetrics
 
     public void RecordWorkerFailure(string worker) => Increment($"worker_failure:{worker}");
 
+    public void SetInstructionsByStatus(string status, int count) => Counts[$"by_status:{status}"] = count;
+
+    public void SetOldestUnknownAge(double seconds) => Counts["oldest_unknown"] = (int)seconds;
+
+    public void RecordPaymentServiceCall(string operation, string outcome, double seconds) => Increment($"payment_service:{operation}:{outcome}");
+
+    public void SetCircuitBreakerOpen(bool open) => Counts["circuit_open"] = open ? 1 : 0;
+
+    public void RecordConsumerError() => Increment("consumer_error");
+
     private void Increment(string key) => Counts[key] = Count(key) + 1;
 }
