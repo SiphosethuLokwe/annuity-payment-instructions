@@ -1,0 +1,73 @@
+groups:
+  - name: payment-instructions
+    rules:
+      - alert: PaymentInstructionInManualReview
+        expr: instructions_by_status{status="ManualReview"} > 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $value }} payment instruction(s) need a person"
+          description: "Retries or status checks were exhausted. Look up the references with vw_PaymentInstruction WHERE Status = 'ManualReview' and their history in vw_PaymentInstructionAudit before retrying or closing them."
+
+      - alert: PaymentInstructionStuckUnknown
+        expr: oldest_unknown_age_seconds > 900
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "An instruction has been Unknown for more than 15 minutes"
+          description: "Reconciliation cannot confirm whether a payment happened. Check reconciliations_total{outcome=\"inconclusive\"} and the Payment Service status endpoint. Never resend by hand."
+
+      - alert: PaymentSubmissionFailureRateHigh
+        expr: |
+          sum(rate(submissions_total{outcome=~"transient_failure|unknown|error"}[10m]))
+            / clamp_min(sum(rate(submissions_total[10m])), 0.001) > 0.2
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "More than 20% of submissions are failing"
+          description: "The Payment Service is degraded. Check payment_service_request_duration_seconds and circuit_breaker_open."
+
+      - alert: PaymentServiceCircuitOpen
+        expr: circuit_breaker_open == 1
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "The Payment Service circuit breaker has been open for 5 minutes"
+          description: "Calls are being refused locally to protect the Payment Service. Instructions wait as Pending or Unknown and resume when it recovers."
+
+      - alert: OutboxBacklog
+        expr: outbox_oldest_unpublished_age_seconds > 300
+        for: 2m
+        labels:
+          severity: warn
+        annotations:
+          summary: "Status events have not reached Kafka for more than 5 minutes"
+          description: "Consuming systems are seeing stale statuses. Check outbox_publish_failures_total and Kafka health. Nothing is lost: rows wait in OutboxMessage."
+
+      - alert: InboxMessagesRejectedOrFailed
+        expr: increase(inbox_messages_processed_total{outcome=~"rejected|failed"}[15m]) > 0
+        labels:
+          severity: warn
+        annotations:
+          summary: "Activation messages could not become instructions"
+          description: "See vw_InboxMessage WHERE Status IN ('Rejected','Failed') for the reason. Failed means eligibility could not be reached after the retry limit."
+
+      - alert: ArchiveJobStalled
+        expr: time() - archive_last_success_timestamp_seconds > 93600 and archive_last_success_timestamp_seconds > 0
+        labels:
+          severity: warn
+        annotations:
+          summary: "The archive job has not succeeded for 26 hours"
+          description: "Inbox and outbox tables will grow. Check worker_failures_total{worker=\"archive-job\"} and the service logs."
+
+      - alert: WorkerIterationsFailing
+        expr: increase(worker_failures_total[10m]) > 5
+        labels:
+          severity: warn
+        annotations:
+          summary: "Worker {{ $labels.worker }} keeps failing"
+          description: "Check the service logs for the worker name; usually the database or Kafka is unreachable."

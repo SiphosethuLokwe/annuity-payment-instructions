@@ -1,0 +1,51 @@
+rule_files:
+  - ../alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'instructions_by_status{status="ManualReview"}'
+        values: "0 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PaymentInstructionInManualReview
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              status: ManualReview
+            exp_annotations:
+              summary: "1 payment instruction(s) need a person"
+              description: "Retries or status checks were exhausted. Look up the references with vw_PaymentInstruction WHERE Status = 'ManualReview' and their history in vw_PaymentInstructionAudit before retrying or closing them."
+
+  - interval: 1m
+    input_series:
+      - series: "oldest_unknown_age_seconds"
+        values: "0+120x15"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PaymentInstructionStuckUnknown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PaymentInstructionStuckUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "An instruction has been Unknown for more than 15 minutes"
+              description: "Reconciliation cannot confirm whether a payment happened. Check reconciliations_total{outcome=\"inconclusive\"} and the Payment Service status endpoint. Never resend by hand."
+
+  - interval: 1m
+    input_series:
+      - series: "outbox_oldest_unpublished_age_seconds"
+        values: "0 400 400 400"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OutboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+            exp_annotations:
+              summary: "Status events have not reached Kafka for more than 5 minutes"
+              description: "Consuming systems are seeing stale statuses. Check outbox_publish_failures_total and Kafka health. Nothing is lost: rows wait in OutboxMessage."

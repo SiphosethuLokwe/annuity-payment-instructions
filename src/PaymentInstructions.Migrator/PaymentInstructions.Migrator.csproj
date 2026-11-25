@@ -6,4 +6,7 @@
     <ProjectReference Include="..\PaymentInstructions.Infrastructure\PaymentInstructions.Infrastructure.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
