@@ -26,15 +26,21 @@ public static class DependencyInjection
 
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        string connectionString = configuration.GetConnectionString(ConnectionStringName)
-            ?? throw new InvalidOperationException($"ConnectionStrings:{ConnectionStringName} is not set.");
-
         services.AddOptions<PaymentServiceOptions>().Bind(configuration.GetSection(PaymentServiceOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<OAuthClientOptions>().Bind(configuration.GetSection(OAuthClientOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<KafkaOptions>().Bind(configuration.GetSection(KafkaOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<EligibilityStubOptions>().Bind(configuration.GetSection(EligibilityStubOptions.SectionName));
 
-        services.AddDbContext<PaymentInstructionsDbContext>(options => options.UseSqlServer(connectionString));
+        services.AddDbContext<PaymentInstructionsDbContext>((provider, options) =>
+        {
+            string? connectionString = provider.GetRequiredService<IConfiguration>().GetConnectionString(ConnectionStringName);
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                throw new InvalidOperationException($"ConnectionStrings:{ConnectionStringName} is not set.");
+            }
+
+            options.UseSqlServer(connectionString);
+        });
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<IInboxRepository, InboxRepository>();
         services.AddScoped<IPaymentInstructionRepository, PaymentInstructionRepository>();
