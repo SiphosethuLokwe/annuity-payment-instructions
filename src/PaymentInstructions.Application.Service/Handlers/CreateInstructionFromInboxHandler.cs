@@ -39,8 +39,7 @@ public sealed class CreateInstructionFromInboxHandler(
 
     public async Task<int> CreateInstructionsFromInboxAsync(CancellationToken cancellationToken)
     {
-        DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
-        IReadOnlyList<long> claimed = await inbox.ClaimDueAsync(_options.BatchSize, nowUtc, nowUtc + _options.ClaimDuration, cancellationToken);
+        IReadOnlyList<long> claimed = await ClaimReceivedMessagesAsync(cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -67,6 +66,43 @@ public sealed class CreateInstructionFromInboxHandler(
         }
 
         return processed;
+    }
+
+    /// <summary>
+    /// Same pattern as the submission and reconciliation claims: inside one transaction, lock due rows with
+    /// UPDLOCK, READPAST (another creator skips them), push their next attempt forward, and save.
+    /// </summary>
+    private async Task<IReadOnlyList<long>> ClaimReceivedMessagesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await unitOfWork.ExecuteInTransactionAsync<IReadOnlyList<long>>(
+                async ct =>
+                {
+                    DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+                    IReadOnlyList<InboxMessage> due = await inbox.LockDueAsync(_options.BatchSize, nowUtc, ct);
+                    if (due.Count == 0)
+                    {
+                        return [];
+                    }
+
+                    foreach (InboxMessage message in due)
+                    {
+                        message.Defer(nowUtc + _options.ClaimDuration);
+                    }
+
+                    await unitOfWork.SaveChangesAsync(ct);
+                    return [.. due.Select(m => m.Id)];
+                },
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            unitOfWork.DiscardChanges();
+            metrics.RecordWorkerFailure(WorkerNames.InstructionCreator);
+            logger.LogError(ex, "Could not claim inbox messages");
+            throw;
+        }
     }
 
     private async Task<bool> ValidateAndCreateInstructionAsync(long inboxMessageId, CancellationToken cancellationToken)

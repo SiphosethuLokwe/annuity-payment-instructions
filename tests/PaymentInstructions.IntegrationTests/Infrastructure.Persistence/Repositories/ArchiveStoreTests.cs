@@ -43,8 +43,9 @@ public sealed class ArchiveStoreTests(SqlServerFixture sql)
         InboxRepository inbox = new(db);
         InboxMessage old = Builders.Inbox(1);
         InboxMessage recent = Builders.Inbox(2);
-        await inbox.TryAddAsync(old, CancellationToken.None);
-        await inbox.TryAddAsync(recent, CancellationToken.None);
+        inbox.Add(old);
+        inbox.Add(recent);
+        await db.SaveChangesAsync();
         old.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
         recent.Reject(InboxRejectionReason.InvalidPayload, "bad", null, CutOff.AddHours(1));
         inbox.MoveToRejected(old);

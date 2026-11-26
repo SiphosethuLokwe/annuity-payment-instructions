@@ -55,7 +55,7 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
         }
         catch (DbUpdateException ex) when (SqlErrors.IsUniqueViolation(ex))
         {
-            throw new ConcurrencyConflictException("A unique index refused the change.", ex);
+            throw new DuplicateKeyException("A unique index refused the change.", ex);
         }
 
         changedInstructions.ForEach(i => i.ClearRecordedTransitions());

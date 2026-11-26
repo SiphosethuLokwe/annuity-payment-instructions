@@ -88,7 +88,7 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
 
         db.PaymentInstructions.Add(Builders.Instruction(reference: "P-2"));
 
-        await Assert.ThrowsAsync<ConcurrencyConflictException>(() => db.SaveChangesAsync());
+        await Assert.ThrowsAsync<DuplicateKeyException>(() => db.SaveChangesAsync());
     }
 
     [Fact]

@@ -5,6 +5,8 @@ using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.Domain.Repository;
+using PaymentInstructions.Domain.UnitOfWork;
+using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
 namespace PaymentInstructions.Application.Handlers.Kafka.Consumers;
 
@@ -14,6 +16,7 @@ namespace PaymentInstructions.Application.Handlers.Kafka.Consumers;
 /// </summary>
 public sealed class AnnuityActivatedHandler(
     IInboxRepository inbox,
+    IPaymentInstructionsUnitOfWork unitOfWork,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
     ILogger<AnnuityActivatedHandler> logger)
@@ -31,12 +34,11 @@ public sealed class AnnuityActivatedHandler(
             message.Payload,
             timeProvider.GetUtcNow().UtcDateTime);
 
-        bool saved = await inbox.TryAddAsync(inboxMessage, cancellationToken);
-        if (!saved)
+        if (!await TrySaveAsync(inboxMessage, cancellationToken))
         {
             metrics.RecordInboxReceived(MetricOutcomes.Duplicate);
             logger.LogInformation(
-                "Activation {EventId} at {Topic}[{Partition}]@{Offset} was already in the inbox; ignored",
+                "Activation {EventId} at {Topic}[{Partition}]@{Offset} was already received; ignored",
                 eventId,
                 message.Topic,
                 message.Partition,
@@ -53,5 +55,29 @@ public sealed class AnnuityActivatedHandler(
             message.Offset,
             inboxMessage.Id);
         return StoreActivationResult.Saved;
+    }
+
+    /// <summary>
+    /// False when the message was already received: rejected and moved out of the inbox (checked here), or still
+    /// in the inbox (its unique indexes refuse the save).
+    /// </summary>
+    private async Task<bool> TrySaveAsync(InboxMessage inboxMessage, CancellationToken cancellationToken)
+    {
+        if (await inbox.IsAlreadyRejectedAsync(inboxMessage, cancellationToken))
+        {
+            return false;
+        }
+
+        inbox.Add(inboxMessage);
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DuplicateKeyException)
+        {
+            unitOfWork.DiscardChanges();
+            return false;
+        }
     }
 }

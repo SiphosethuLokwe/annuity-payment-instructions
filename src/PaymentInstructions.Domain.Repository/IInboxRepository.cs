@@ -2,16 +2,20 @@ using PaymentInstructions.Domain.Entities;
 
 namespace PaymentInstructions.Domain.Repository;
 
+/// <summary>Like every repository here, it only stages changes; the unit of work saves them.</summary>
 public interface IInboxRepository
 {
     /// <summary>
-    /// Saves the message immediately. Returns false when the event or the Kafka offset was already saved,
-    /// either still in the inbox or already rejected and moved out.
+    /// Stages a new message. When the unit of work saves, the unique indexes on EventId and on the Kafka
+    /// position refuse a duplicate with <c>DuplicateKeyException</c>.
     /// </summary>
-    Task<bool> TryAddAsync(InboxMessage message, CancellationToken cancellationToken);
+    void Add(InboxMessage message);
 
-    /// <summary>Locks due Received rows (UPDLOCK, READPAST), pushes their next attempt forward and returns their ids.</summary>
-    Task<IReadOnlyList<long>> ClaimDueAsync(int batchSize, DateTime nowUtc, DateTime claimedUntilUtc, CancellationToken cancellationToken);
+    /// <summary>
+    /// Locks due Received rows with UPDLOCK, READPAST so two creators never get the same row. Call it inside
+    /// the unit of work's transaction: the locks are held until that transaction commits.
+    /// </summary>
+    Task<IReadOnlyList<InboxMessage>> LockDueAsync(int batchSize, DateTime nowUtc, CancellationToken cancellationToken);
 
     Task<InboxMessage?> GetAsync(long id, CancellationToken cancellationToken);
 

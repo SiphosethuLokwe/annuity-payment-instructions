@@ -44,7 +44,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
         Assert.Equal(InboxMessageStatus.Processed, message.Status);
         Assert.Equal(instruction.Id, message.PaymentInstructionId);
-        Assert.Equal(1, _unitOfWork.SaveCount);
+        Assert.Equal(2, _unitOfWork.SaveCount); // the claim, then the instruction + inbox row in one save
         Assert.Single(_unitOfWork.SavedTransitions);
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Created}"));
     }
@@ -64,6 +64,20 @@ public sealed class CreateInstructionFromInboxHandlerTests
     }
 
     [Fact]
+    public async Task CreateInstructionsFromInboxAsync_Claim_LocksAndSavesInsideOneUnitOfWorkTransaction()
+    {
+        InboxMessage message = await Receive(TestData.ValidActivation());
+        _unitOfWork.FailNextSaveWith = new ConcurrencyConflictException("claim lost");
+
+        await Assert.ThrowsAsync<ConcurrencyConflictException>(() => Handler().CreateInstructionsFromInboxAsync(CancellationToken.None));
+
+        Assert.Equal(1, _unitOfWork.TransactionCount);
+        Assert.Equal(1, _unitOfWork.DiscardCount);
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
+        Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.InstructionCreator}"));
+    }
+
+    [Fact]
     public async Task CreateInstructionsFromInboxAsync_Rejected_MovesTheMessageOutOfTheInboxInTheSameSave()
     {
         InboxMessage message = await Receive(TestData.ValidActivation() with { AnnuityId = "ANN-200001" });
@@ -77,7 +91,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(InboxRejectionReason.NotEligible, rejected.Reason);
         Assert.Equal("ANN-200001", rejected.AnnuityId);
         Assert.Single(_unitOfWork.SavedRejections);
-        Assert.Equal(1, _unitOfWork.SaveCount);
+        Assert.Equal(2, _unitOfWork.SaveCount); // the claim, then the move + rejection event in one save
     }
 
     [Fact]
@@ -87,7 +101,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, TestData.Now);
         _inbox.Rejected.Add(RejectedInboxMessage.From(original));
         InboxMessage redelivered = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 100, TestData.Json(TestData.ValidActivation()), TestData.Now);
-        _inbox.AddBypassingDuplicateChecks(redelivered);
+        _inbox.Seed(redelivered);
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
@@ -189,7 +203,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     public async Task ProcessDueAsync_SaveFails_DiscardsChangesCountsTheErrorAndCarriesOn()
     {
         await Receive(TestData.ValidActivation());
-        _unitOfWork.FailNextSaveWith = new ConcurrencyConflictException("unique index");
+        _unitOfWork.FailSaveNumber = 2; // the claim saves, the instruction save fails
 
         int processed = await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
@@ -226,7 +240,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     private async Task<InboxMessage> ReceiveRaw(string payload, Guid? eventId)
     {
         InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 0, _inbox.Messages.Count, payload, TestData.Now);
-        await _inbox.TryAddAsync(message, CancellationToken.None);
-        return message;
+        _inbox.Seed(message);
+        return await Task.FromResult(message);
     }
 }

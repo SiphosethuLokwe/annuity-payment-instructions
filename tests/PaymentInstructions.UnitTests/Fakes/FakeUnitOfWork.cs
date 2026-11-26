@@ -13,6 +13,8 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
 
     public int DiscardCount { get; private set; }
 
+    public int TransactionCount { get; private set; }
+
     public Exception? FailNextSaveWith { get; set; }
 
     /// <summary>Fails the save with this 1-based number (counting every attempted save).</summary>
@@ -34,6 +36,7 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
             throw new ConcurrencyConflictException("row version changed");
         }
 
+        inbox.CommitPending();
         SaveCount++;
         foreach (PaymentInstruction instruction in instructions.Instructions)
         {
@@ -52,8 +55,15 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
 
     public List<InboxRejection> SavedRejections { get; } = [];
 
-    public Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken) =>
-        work(cancellationToken);
+    public Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
+    {
+        TransactionCount++;
+        return work(cancellationToken);
+    }
 
-    public void DiscardChanges() => DiscardCount++;
+    public void DiscardChanges()
+    {
+        inbox.DiscardPending();
+        DiscardCount++;
+    }
 }

@@ -1,57 +1,50 @@
 using Microsoft.EntityFrameworkCore;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
+using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.Infrastructure.Persistence.Repositories;
+using PaymentInstructions.Infrastructure.Persistence.UnitOfWork;
 using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>The repository only stages changes; the unit of work saves them (the same as every other repository).</summary>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class InboxRepositoryTests(SqlServerFixture sql)
 {
     [Fact]
-    public async Task TryAddAsync_SameEventIdTwice_SavesOnceAndReturnsFalse()
+    public async Task Add_SameEventIdTwice_SecondSaveIsRefusedAsADuplicate()
     {
         string connectionString = await sql.CreateDatabaseAsync();
         Guid eventId = Guid.NewGuid();
+        await SaveAsync(connectionString, Builders.Inbox(1, eventId));
+
+        await Assert.ThrowsAsync<DuplicateKeyException>(() => SaveAsync(connectionString, Builders.Inbox(2, eventId)));
+
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
-        InboxRepository repository = new(db);
-
-        bool first = await repository.TryAddAsync(Builders.Inbox(1, eventId), CancellationToken.None);
-        bool second = await repository.TryAddAsync(Builders.Inbox(2, eventId), CancellationToken.None);
-
-        Assert.True(first);
-        Assert.False(second);
         Assert.Equal(1, await db.InboxMessages.CountAsync());
     }
 
     [Fact]
-    public async Task TryAddAsync_SameOffsetRedelivered_SavesOnceEvenWithoutAnEventId()
+    public async Task Add_SameOffsetRedelivered_IsRefusedEvenWithoutAnEventId()
     {
         string connectionString = await sql.CreateDatabaseAsync();
-        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
-        InboxRepository repository = new(db);
-        InboxMessage malformed = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now);
-        InboxMessage redelivered = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now);
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now));
 
-        await repository.TryAddAsync(malformed, CancellationToken.None);
-        bool second = await repository.TryAddAsync(redelivered, CancellationToken.None);
-
-        Assert.False(second);
-        Assert.Equal(1, await db.InboxMessages.CountAsync());
+        await Assert.ThrowsAsync<DuplicateKeyException>(
+            () => SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now)));
     }
 
     [Fact]
-    public async Task TryAddAsync_TwoMalformedMessagesAtDifferentOffsets_BothSaved()
+    public async Task Add_TwoMalformedMessagesAtDifferentOffsets_BothSaved()
     {
         string connectionString = await sql.CreateDatabaseAsync();
+
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 1, "x", Builders.Now));
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 2, "y", Builders.Now));
+
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
-        InboxRepository repository = new(db);
-
-        await repository.TryAddAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 1, "x", Builders.Now), CancellationToken.None);
-        await repository.TryAddAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 2, "y", Builders.Now), CancellationToken.None);
-
         Assert.Equal(2, await db.InboxMessages.CountAsync());
     }
 
@@ -61,12 +54,14 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         string connectionString = await sql.CreateDatabaseAsync();
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         InboxRepository repository = new(db);
+        PaymentInstructionsUnitOfWork unitOfWork = new(db);
         InboxMessage message = Builders.Inbox(1);
-        await repository.TryAddAsync(message, CancellationToken.None);
+        repository.Add(message);
+        await unitOfWork.SaveChangesAsync(CancellationToken.None);
 
         message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now);
         repository.MoveToRejected(message);
-        await db.SaveChangesAsync();
+        await unitOfWork.SaveChangesAsync(CancellationToken.None);
 
         Assert.Equal(0, await db.InboxMessages.CountAsync());
         RejectedInboxMessage rejected = await db.RejectedInboxMessages.AsNoTracking().SingleAsync();
@@ -77,22 +72,16 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task TryAddAsync_EventAlreadyRejectedAndMovedOut_ReturnsFalse()
+    public async Task IsAlreadyRejectedAsync_RejectedEventRedelivered_IsRecognisedByEventId()
     {
         string connectionString = await sql.CreateDatabaseAsync();
         Guid eventId = Guid.NewGuid();
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         InboxRepository repository = new(db);
-        InboxMessage original = Builders.Inbox(1, eventId);
-        await repository.TryAddAsync(original, CancellationToken.None);
-        original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
-        repository.MoveToRejected(original);
-        await db.SaveChangesAsync();
+        await RejectAsync(db, repository, Builders.Inbox(1, eventId));
 
-        bool added = await repository.TryAddAsync(Builders.Inbox(2, eventId), CancellationToken.None);
-
-        Assert.False(added);
-        Assert.Equal(0, await db.InboxMessages.CountAsync());
+        Assert.True(await repository.IsAlreadyRejectedAsync(Builders.Inbox(2, eventId), CancellationToken.None));
+        Assert.False(await repository.IsAlreadyRejectedAsync(Builders.Inbox(3, Guid.NewGuid()), CancellationToken.None));
     }
 
     [Fact]
@@ -101,11 +90,7 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         string connectionString = await sql.CreateDatabaseAsync();
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         InboxRepository repository = new(db);
-        InboxMessage malformed = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now);
-        await repository.TryAddAsync(malformed, CancellationToken.None);
-        malformed.Reject(InboxRejectionReason.MalformedPayload, "Not JSON.", null, Builders.Now);
-        repository.MoveToRejected(malformed);
-        await db.SaveChangesAsync();
+        await RejectAsync(db, repository, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now));
 
         bool sameOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now), CancellationToken.None);
         bool otherOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 8, "{broken", Builders.Now), CancellationToken.None);
@@ -115,24 +100,20 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task ClaimDueAsync_TwoCreatorsClaimTogether_NeverGetTheSameMessage()
+    public async Task LockDueAsync_TwoCreatorsClaimTogether_NeverGetTheSameMessage()
     {
         string connectionString = await sql.CreateDatabaseAsync();
-        await using (PaymentInstructionsDbContext seed = SqlServerFixture.CreateContext(connectionString))
+        for (int offset = 0; offset < 10; offset++)
         {
-            InboxRepository seeder = new(seed);
-            for (int offset = 0; offset < 10; offset++)
-            {
-                await seeder.TryAddAsync(Builders.Inbox(offset), CancellationToken.None);
-            }
+            await SaveAsync(connectionString, Builders.Inbox(offset));
         }
 
         await using PaymentInstructionsDbContext first = SqlServerFixture.CreateContext(connectionString);
         await using PaymentInstructionsDbContext second = SqlServerFixture.CreateContext(connectionString);
         DateTime until = Builders.Now.AddSeconds(30);
 
-        Task<IReadOnlyList<long>> a = new InboxRepository(first).ClaimDueAsync(6, Builders.Now, until, CancellationToken.None);
-        Task<IReadOnlyList<long>> b = new InboxRepository(second).ClaimDueAsync(6, Builders.Now, until, CancellationToken.None);
+        Task<IReadOnlyList<long>> a = ClaimAsync(first, 6, Builders.Now, until);
+        Task<IReadOnlyList<long>> b = ClaimAsync(second, 6, Builders.Now, until);
         IReadOnlyList<long>[] claims = await Task.WhenAll(a, b);
 
         Assert.Empty(claims[0].Intersect(claims[1]));
@@ -140,19 +121,54 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task ClaimDueAsync_AlreadyClaimed_IsNotHandedOutAgainUntilTheClaimExpires()
+    public async Task LockDueAsync_AlreadyClaimed_IsNotHandedOutAgainUntilTheClaimExpires()
     {
         string connectionString = await sql.CreateDatabaseAsync();
+        await SaveAsync(connectionString, Builders.Inbox(1));
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
-        InboxRepository repository = new(db);
-        await repository.TryAddAsync(Builders.Inbox(1), CancellationToken.None);
 
-        IReadOnlyList<long> first = await repository.ClaimDueAsync(10, Builders.Now, Builders.Now.AddSeconds(30), CancellationToken.None);
-        IReadOnlyList<long> second = await repository.ClaimDueAsync(10, Builders.Now.AddSeconds(5), Builders.Now.AddSeconds(35), CancellationToken.None);
-        IReadOnlyList<long> afterExpiry = await repository.ClaimDueAsync(10, Builders.Now.AddSeconds(31), Builders.Now.AddSeconds(61), CancellationToken.None);
+        IReadOnlyList<long> first = await ClaimAsync(db, 10, Builders.Now, Builders.Now.AddSeconds(30));
+        IReadOnlyList<long> second = await ClaimAsync(db, 10, Builders.Now.AddSeconds(5), Builders.Now.AddSeconds(35));
+        IReadOnlyList<long> afterExpiry = await ClaimAsync(db, 10, Builders.Now.AddSeconds(31), Builders.Now.AddSeconds(61));
 
         Assert.Single(first);
         Assert.Empty(second);
         Assert.Single(afterExpiry);
+    }
+
+    private static async Task SaveAsync(string connectionString, InboxMessage message)
+    {
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        new InboxRepository(db).Add(message);
+        await new PaymentInstructionsUnitOfWork(db).SaveChangesAsync(CancellationToken.None);
+    }
+
+    private static async Task RejectAsync(PaymentInstructionsDbContext db, InboxRepository repository, InboxMessage message)
+    {
+        PaymentInstructionsUnitOfWork unitOfWork = new(db);
+        repository.Add(message);
+        await unitOfWork.SaveChangesAsync(CancellationToken.None);
+        message.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
+        repository.MoveToRejected(message);
+        await unitOfWork.SaveChangesAsync(CancellationToken.None);
+    }
+
+    /// <summary>The same claim the instruction creator makes: lock inside a transaction, push the next attempt forward, save.</summary>
+    private static Task<IReadOnlyList<long>> ClaimAsync(PaymentInstructionsDbContext db, int batchSize, DateTime nowUtc, DateTime claimedUntilUtc)
+    {
+        PaymentInstructionsUnitOfWork unitOfWork = new(db);
+        return unitOfWork.ExecuteInTransactionAsync<IReadOnlyList<long>>(
+            async ct =>
+            {
+                IReadOnlyList<InboxMessage> due = await new InboxRepository(db).LockDueAsync(batchSize, nowUtc, ct);
+                foreach (InboxMessage message in due)
+                {
+                    message.Defer(claimedUntilUtc);
+                }
+
+                await unitOfWork.SaveChangesAsync(ct);
+                return [.. due.Select(m => m.Id)];
+            },
+            CancellationToken.None);
     }
 }

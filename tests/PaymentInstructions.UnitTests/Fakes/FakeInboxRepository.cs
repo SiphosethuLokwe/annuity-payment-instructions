@@ -1,6 +1,7 @@
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Repository;
+using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
 namespace PaymentInstructions.UnitTests.Fakes;
 
@@ -17,41 +18,41 @@ internal sealed class FakeInboxRepository : IInboxRepository
     /// <summary>Messages removed from the inbox; a real save still sees them (EF tracks them as Deleted).</summary>
     public List<InboxMessage> Removed { get; } = [];
 
-    public Task<bool> TryAddAsync(InboxMessage message, CancellationToken cancellationToken)
-    {
-        bool duplicate = Messages.Exists(m => SameEventOrPosition(m.EventId, m.Topic, m.Partition, m.Offset, message))
-            || Rejected.Exists(r => SameEventOrPosition(r.EventId, r.Topic, r.Partition, r.Offset, message));
+    /// <summary>Added but not yet saved (EF's Added state).</summary>
+    public List<InboxMessage> Pending { get; } = [];
 
-        if (duplicate)
-        {
-            return Task.FromResult(false);
-        }
+    public void Add(InboxMessage message) => Pending.Add(message);
 
-        AddBypassingDuplicateChecks(message);
-        return Task.FromResult(true);
-    }
-
-    /// <summary>Simulates a redelivery that slipped in while the original was being moved out of the inbox.</summary>
-    public void AddBypassingDuplicateChecks(InboxMessage message)
+    /// <summary>Puts a message straight in the table (test set-up, or a redelivery that slipped past the checks).</summary>
+    public void Seed(InboxMessage message)
     {
         typeof(InboxMessage).GetProperty(nameof(InboxMessage.Id))!.SetValue(message, _nextId++);
         Messages.Add(message);
     }
 
-    public Task<IReadOnlyList<long>> ClaimDueAsync(int batchSize, DateTime nowUtc, DateTime claimedUntilUtc, CancellationToken cancellationToken)
+    /// <summary>Called by the fake unit of work's save: what the unique indexes would refuse is refused.</summary>
+    public void CommitPending()
     {
-        List<InboxMessage> due = [.. Messages
+        List<InboxMessage> pending = [.. Pending];
+        Pending.Clear();
+        foreach (InboxMessage message in pending)
+        {
+            if (Messages.Exists(m => SameEventOrPosition(m.EventId, m.Topic, m.Partition, m.Offset, message)))
+            {
+                throw new DuplicateKeyException("UX_InboxMessage_EventId");
+            }
+
+            Seed(message);
+        }
+    }
+
+    public void DiscardPending() => Pending.Clear();
+
+    public Task<IReadOnlyList<InboxMessage>> LockDueAsync(int batchSize, DateTime nowUtc, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<InboxMessage>>([.. Messages
             .Where(m => m.Status == InboxMessageStatus.Received && m.NextAttemptAtUtc <= nowUtc)
             .OrderBy(m => m.NextAttemptAtUtc)
-            .Take(batchSize)];
-
-        foreach (InboxMessage message in due)
-        {
-            message.Defer(claimedUntilUtc);
-        }
-
-        return Task.FromResult<IReadOnlyList<long>>([.. due.Select(m => m.Id)]);
-    }
+            .Take(batchSize)]);
 
     public Task<InboxMessage?> GetAsync(long id, CancellationToken cancellationToken) =>
         Task.FromResult(Messages.Find(m => m.Id == id));

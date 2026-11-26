@@ -14,11 +14,35 @@ public sealed class StoreActivationMessageHandlerTests
 {
     private readonly FakeInboxRepository _inbox = new();
     private readonly FakeMetrics _metrics = new();
+    private readonly FakeUnitOfWork _unitOfWork;
     private readonly AnnuityActivatedHandler _handler;
 
     public StoreActivationMessageHandlerTests()
     {
-        _handler = new AnnuityActivatedHandler(_inbox, new FakeTimeProvider(TestData.Now), _metrics, NullLogger<AnnuityActivatedHandler>.Instance);
+        _unitOfWork = new FakeUnitOfWork(new FakePaymentInstructionRepository(), _inbox);
+        _handler = new AnnuityActivatedHandler(_inbox, _unitOfWork, new FakeTimeProvider(TestData.Now), _metrics, NullLogger<AnnuityActivatedHandler>.Instance);
+    }
+
+    [Fact]
+    public async Task SaveToInboxAsync_NewMessage_IsSavedThroughTheUnitOfWork()
+    {
+        await _handler.SaveToInboxAsync(Message(42, TestData.Json(TestData.ValidActivation())), CancellationToken.None);
+
+        Assert.Equal(1, _unitOfWork.SaveCount);
+        Assert.Empty(_inbox.Pending);
+    }
+
+    [Fact]
+    public async Task SaveToInboxAsync_UniqueIndexRefusesTheMessage_DiscardsItAndReportsDuplicate()
+    {
+        string payload = TestData.Json(TestData.ValidActivation());
+        await _handler.SaveToInboxAsync(Message(42, payload), CancellationToken.None);
+
+        StoreActivationResult result = await _handler.SaveToInboxAsync(Message(42, payload), CancellationToken.None);
+
+        Assert.Equal(StoreActivationResult.Duplicate, result);
+        Assert.Equal(1, _unitOfWork.DiscardCount);
+        Assert.Single(_inbox.Messages);
     }
 
     [Fact]
