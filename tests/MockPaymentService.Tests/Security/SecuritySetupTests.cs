@@ -1,5 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using MockPaymentService.Tests.Support;
 
 namespace MockPaymentService.Tests.Security;
@@ -90,5 +96,29 @@ public sealed class SecuritySetupTests : IDisposable
         using HttpResponseMessage response = await _client.GetStatusAsync("P-12345", token);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public void AddSecurity_MetadataAddressConfigured_UsesItForDiscovery()
+    {
+        const string internalMetadata = "http://keycloak-internal:8080/realms/annuities/.well-known/openid-configuration";
+        using WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Auth:MetadataAddress"] = internalMetadata })));
+
+        JwtBearerOptions options = factory.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
+            .Get(JwtBearerDefaults.AuthenticationScheme);
+
+        Assert.Equal(internalMetadata, options.MetadataAddress);
+        Assert.Equal("http://keycloak:8080/realms/annuities", options.Authority);
+    }
+
+    [Fact]
+    public void AddSecurity_MetadataAddressNotConfigured_DerivesItFromAuthority()
+    {
+        JwtBearerOptions options = _factory.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
+            .Get(JwtBearerDefaults.AuthenticationScheme);
+
+        Assert.Equal("http://keycloak:8080/realms/annuities/.well-known/openid-configuration", options.MetadataAddress);
     }
 }

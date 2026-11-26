@@ -31,6 +31,11 @@ internal static class SecuritySetup
         jwt.Authority = auth.Authority;
         jwt.Audience = auth.Audience;
         jwt.RequireHttpsMetadata = auth.RequireHttpsMetadata;
+        if (!string.IsNullOrWhiteSpace(auth.MetadataAddress))
+        {
+            jwt.MetadataAddress = auth.MetadataAddress;
+        }
+
         jwt.MapInboundClaims = false;
         jwt.TokenValidationParameters.ValidAudience = auth.Audience;
         jwt.TokenValidationParameters.ValidateAudience = true;

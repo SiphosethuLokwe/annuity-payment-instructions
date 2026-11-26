@@ -14,4 +14,8 @@ public sealed record AuthOptions
     public string Audience { get; init; } = DefaultAudience;
 
     public bool RequireHttpsMetadata { get; init; }
+
+    // Optional. Lets containers fetch discovery and signing keys over the internal network
+    // while Authority stays the public issuer URL that appears in the tokens.
+    public string? MetadataAddress { get; init; }
 }
