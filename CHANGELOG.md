@@ -6,8 +6,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 - Restructured the solution to the TFG project layout: Domain (Entities, Models, Interfaces, Repository, UnitOfWork, Observability), Application (Events, Handlers, Service, BackgroundJobs, Validators, Models, Constants, Helpers, Authentication, Thirdparty.PaymentApi, Thirdparty.EligibilityApi), Infrastructure (Persistence, Kafka, Observability, Vault) and Presentation.Api. Each project registers its own services. Tests are now one unit and one integration project whose folders mirror the source projects. No behaviour change.
+- Renamed handler and worker methods to say what they do, e.g. `ProcessOneAsync` → `ValidateAndCreateInstructionAsync`, `SubmitOneAsync` → `SendToPaymentServiceAsync`, `ReconcileOneAsync` → `CheckStatusWithPaymentServiceAsync`, `HandleAsync` → `SaveToInboxAsync`.
+- The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.
 
 ### Added
+- Visual Studio launch profiles (`Debug against docker compose`) for the API and the Migrator, and Vault keys with `localhost` connection strings, so the service can be debugged against the compose infrastructure.
 - Architecture design (version 2): Kafka in with an inbox, outbox for status events, archiving, status lookup tables, security with Keycloak, Vault and a gateway.
 - Domain model: the payment instruction state machine with attempt limits and a submission lease, and the inbox message lifecycle.
 - Application layer: activation contract and validation; handlers for storing activations, creating instructions, submitting, reconciling, publishing the outbox and archiving; capped exponential backoff with jitter.

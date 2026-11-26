@@ -30,7 +30,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         PaymentInstruction instruction = Pending();
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, ExternalPaymentId = "PAY-889", Code = "OK" });
 
-        int submitted = await Handler().SubmitDueAsync(CancellationToken.None);
+        int submitted = await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(1, submitted);
         PaymentSubmission sent = Assert.Single(_paymentService.Submissions);
@@ -51,7 +51,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         PaymentInstruction instruction = Pending();
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Rejected, Code = "INVALID_BANK_ACCOUNT" });
 
-        await Handler().SubmitDueAsync(CancellationToken.None);
+        await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Failed, instruction.Status);
         Assert.Equal("INVALID_BANK_ACCOUNT", instruction.LastErrorCode);
@@ -64,7 +64,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         PaymentInstruction instruction = Pending();
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.TransientFailure, Code = "HTTP_503" });
 
-        await Handler().SubmitDueAsync(CancellationToken.None);
+        await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
         Assert.Equal(TestData.Now.AddSeconds(10), instruction.NextAttemptAtUtc);
@@ -78,9 +78,9 @@ public sealed class SubmitDueInstructionsHandlerTests
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Unknown, Code = "TIMEOUT" });
         SubmitDueInstructionsHandler handler = Handler();
 
-        await handler.SubmitDueAsync(CancellationToken.None);
+        await handler.SubmitPendingInstructionsAsync(CancellationToken.None);
         _time.Advance(TimeSpan.FromHours(1));
-        int secondRun = await handler.SubmitDueAsync(CancellationToken.None);
+        int secondRun = await handler.SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Unknown, instruction.Status);
         Assert.Equal(0, secondRun);
@@ -97,7 +97,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         for (int run = 0; run < 6; run++)
         {
             _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.TransientFailure, Code = "HTTP_503" });
-            await handler.SubmitDueAsync(CancellationToken.None);
+            await handler.SubmitPendingInstructionsAsync(CancellationToken.None);
             _time.Advance(TimeSpan.FromHours(1));
         }
 
@@ -113,7 +113,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         instruction.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
         instruction.MarkSubmissionTransientFailure("HTTP_503", TestData.Now, TestData.Now.AddMinutes(5), 5, "test");
 
-        int submitted = await Handler().SubmitDueAsync(CancellationToken.None);
+        int submitted = await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(0, submitted);
         Assert.Empty(_paymentService.Submissions);
@@ -126,7 +126,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, ExternalPaymentId = "PAY-1", Code = "OK" });
         _unitOfWork.FailSaveNumber = 2;
 
-        int submitted = await Handler().SubmitDueAsync(CancellationToken.None);
+        int submitted = await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(0, submitted);
         Assert.Equal(1, _unitOfWork.DiscardCount);
@@ -139,7 +139,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         Pending();
         _unitOfWork.FailSaveNumber = 1;
 
-        await Assert.ThrowsAsync<ConcurrencyConflictException>(() => Handler().SubmitDueAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<ConcurrencyConflictException>(() => Handler().SubmitPendingInstructionsAsync(CancellationToken.None));
 
         Assert.Empty(_paymentService.Submissions);
         Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.SubmissionWorker}"));

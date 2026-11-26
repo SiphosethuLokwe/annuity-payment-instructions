@@ -11,5 +11,5 @@ internal sealed class OutboxPublisherWorker(IServiceScopeFactory scopeFactory, I
     protected override string WorkerName => WorkerNames.OutboxPublisher;
 
     protected override Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-        services.GetRequiredService<PublishOutboxHandler>().PublishPendingAsync(cancellationToken);
+        services.GetRequiredService<PublishOutboxHandler>().PublishUnsentEventsAsync(cancellationToken);
 }

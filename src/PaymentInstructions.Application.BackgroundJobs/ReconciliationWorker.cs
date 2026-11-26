@@ -11,5 +11,5 @@ internal sealed class ReconciliationWorker(IServiceScopeFactory scopeFactory, IP
     protected override string WorkerName => WorkerNames.ReconciliationWorker;
 
     protected override Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-        services.GetRequiredService<ReconcileInstructionsHandler>().ReconcileDueAsync(cancellationToken);
+        services.GetRequiredService<ReconcileInstructionsHandler>().ReconcileUnknownInstructionsAsync(cancellationToken);
 }

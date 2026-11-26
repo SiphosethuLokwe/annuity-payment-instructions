@@ -20,7 +20,7 @@ public sealed class ArchiveFinishedMessagesHandler(
 {
     private readonly ArchiveOptions _options = options.Value;
 
-    public async Task<ArchiveRunResult> ArchiveAsync(CancellationToken cancellationToken)
+    public async Task<ArchiveRunResult> ArchiveFinishedMessagesAsync(CancellationToken cancellationToken)
     {
         if (!_options.InboxRetentionIsSafe)
         {

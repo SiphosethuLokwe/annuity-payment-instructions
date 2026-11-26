@@ -23,7 +23,7 @@ public sealed class ArchiveFinishedMessagesHandlerTests
             .ReturnsAsync(100).ReturnsAsync(100).ReturnsAsync(7);
         _store.Setup(s => s.ArchiveOutboxBatchAsync(It.IsAny<DateTime>(), 100, It.IsAny<CancellationToken>())).ReturnsAsync(3);
 
-        ArchiveRunResult result = await Handler(new ArchiveOptions { BatchSize = 100 }).ArchiveAsync(CancellationToken.None);
+        ArchiveRunResult result = await Handler(new ArchiveOptions { BatchSize = 100 }).ArchiveFinishedMessagesAsync(CancellationToken.None);
 
         Assert.Equal(207, result.InboxRows);
         Assert.Equal(3, result.OutboxRows);
@@ -36,7 +36,7 @@ public sealed class ArchiveFinishedMessagesHandlerTests
     {
         ArchiveOptions options = new() { InboxRetention = TimeSpan.FromDays(30), OutboxRetention = TimeSpan.FromDays(7) };
 
-        await Handler(options).ArchiveAsync(CancellationToken.None);
+        await Handler(options).ArchiveFinishedMessagesAsync(CancellationToken.None);
 
         _store.Verify(s => s.ArchiveInboxBatchAsync(TestData.Now.AddDays(-30), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
         _store.Verify(s => s.ArchiveOutboxBatchAsync(TestData.Now.AddDays(-7), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -47,7 +47,7 @@ public sealed class ArchiveFinishedMessagesHandlerTests
     {
         ArchiveOptions options = new() { InboxRetention = TimeSpan.FromDays(7), ActivationTopicRetention = TimeSpan.FromDays(7) };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Handler(options).ArchiveAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Handler(options).ArchiveFinishedMessagesAsync(CancellationToken.None));
 
         _store.Verify(s => s.ArchiveInboxBatchAsync(It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -57,7 +57,7 @@ public sealed class ArchiveFinishedMessagesHandlerTests
     {
         _store.Setup(s => s.ArchiveInboxBatchAsync(It.IsAny<DateTime>(), 10, It.IsAny<CancellationToken>())).ReturnsAsync(10);
 
-        ArchiveRunResult result = await Handler(new ArchiveOptions { BatchSize = 10, MaxBatchesPerRun = 3 }).ArchiveAsync(CancellationToken.None);
+        ArchiveRunResult result = await Handler(new ArchiveOptions { BatchSize = 10, MaxBatchesPerRun = 3 }).ArchiveFinishedMessagesAsync(CancellationToken.None);
 
         Assert.Equal(30, result.InboxRows);
     }

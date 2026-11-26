@@ -32,9 +32,9 @@ public sealed class SubmitDueInstructionsHandler(
 
     private readonly ProcessingOptions _options = options.Value;
 
-    public async Task<int> SubmitDueAsync(CancellationToken cancellationToken)
+    public async Task<int> SubmitPendingInstructionsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<PaymentInstruction> claimed = await ClaimAsync(cancellationToken);
+        IReadOnlyList<PaymentInstruction> claimed = await ClaimPendingInstructionsAsync(cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -45,7 +45,7 @@ public sealed class SubmitDueInstructionsHandler(
         {
             try
             {
-                await SubmitOneAsync(instruction, cancellationToken);
+                await SendToPaymentServiceAsync(instruction, cancellationToken);
                 submitted++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -59,7 +59,7 @@ public sealed class SubmitDueInstructionsHandler(
         return submitted;
     }
 
-    private async Task<IReadOnlyList<PaymentInstruction>> ClaimAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<PaymentInstruction>> ClaimPendingInstructionsAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -87,7 +87,7 @@ public sealed class SubmitDueInstructionsHandler(
         }
     }
 
-    private async Task SubmitOneAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task SendToPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         logger.LogInformation("Submitting {InstructionReference}, attempt {Attempt}", instruction.Reference, instruction.SubmissionAttempts);
 

@@ -26,7 +26,7 @@ public sealed class StoreActivationMessageHandlerTests
     {
         string payload = TestData.Json(TestData.ValidActivation());
 
-        StoreActivationResult result = await _handler.HandleAsync(Message(42, payload), CancellationToken.None);
+        StoreActivationResult result = await _handler.SaveToInboxAsync(Message(42, payload), CancellationToken.None);
 
         Assert.Equal(StoreActivationResult.Saved, result);
         InboxMessage saved = Assert.Single(_inbox.Messages);
@@ -40,9 +40,9 @@ public sealed class StoreActivationMessageHandlerTests
     public async Task HandleAsync_SameEventPublishedTwice_SavesOnceAndReportsDuplicate()
     {
         string payload = TestData.Json(TestData.ValidActivation());
-        await _handler.HandleAsync(Message(42, payload), CancellationToken.None);
+        await _handler.SaveToInboxAsync(Message(42, payload), CancellationToken.None);
 
-        StoreActivationResult result = await _handler.HandleAsync(Message(43, payload), CancellationToken.None);
+        StoreActivationResult result = await _handler.SaveToInboxAsync(Message(43, payload), CancellationToken.None);
 
         Assert.Equal(StoreActivationResult.Duplicate, result);
         Assert.Single(_inbox.Messages);
@@ -52,9 +52,9 @@ public sealed class StoreActivationMessageHandlerTests
     [Fact]
     public async Task HandleAsync_KafkaRedeliversAMalformedMessage_SavesOnce()
     {
-        await _handler.HandleAsync(Message(7, "{broken"), CancellationToken.None);
+        await _handler.SaveToInboxAsync(Message(7, "{broken"), CancellationToken.None);
 
-        StoreActivationResult result = await _handler.HandleAsync(Message(7, "{broken"), CancellationToken.None);
+        StoreActivationResult result = await _handler.SaveToInboxAsync(Message(7, "{broken"), CancellationToken.None);
 
         Assert.Equal(StoreActivationResult.Duplicate, result);
         InboxMessage saved = Assert.Single(_inbox.Messages);

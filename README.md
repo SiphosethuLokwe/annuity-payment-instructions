@@ -36,6 +36,25 @@ The service itself is not published to the host. HTTP goes through the gateway, 
 
 In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit` and `vw_InboxMessage`. They show status names instead of numbers.
 
+## Debugging in Visual Studio
+
+Run the infrastructure in Docker and the service in Visual Studio, so you can step through it from the Kafka message to the payment.
+
+1. `docker compose up -d`, then `docker compose stop payment-instructions`. Otherwise the container and Visual Studio share the Kafka partitions and both pick up work.
+2. Start `PaymentInstructions.Presentation.Api` with the launch profile **Debug against docker compose**. It reaches SQL Server on `localhost,14333`, Kafka on `localhost:29092`, Keycloak on `8180`, Vault on `8200` and the mock on `8090`. Secrets still come from Vault, through keys whose connection strings point at `localhost`.
+3. `scripts/publish-activation.sh ANN-123456` and follow it through the code (the order it runs in):
+
+| Step | Where to put the breakpoint |
+|---|---|
+| 1. Kafka message arrives, saved to the inbox, then the offset is stored | `Infrastructure.Kafka/Consumers/ActivationConsumerWorker.SaveToInboxThenStoreOffsetAsync` → `Application.Handlers/Kafka/Consumers/AnnuityActivatedHandler.SaveToInboxAsync` |
+| 2. Validate, check eligibility, create the instruction (P-xxxxx) | `Application.Service/Handlers/CreateInstructionFromInboxHandler.ValidateAndCreateInstructionAsync` |
+| 3. Audit row and outbox event written in the same save | `Infrastructure.Persistence/Context/PaymentInstructionsDbContext.SaveChangesAsync` |
+| 4. Claim and send to the Payment Service | `Application.Service/Handlers/SubmitDueInstructionsHandler.SendToPaymentServiceAsync` → `Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient` |
+| 5. After a timeout: check the status | `Application.Service/Handlers/ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync` (set `scripts/mock-behaviour.sh process-then-timeout` first) |
+| 6. Status event published to Kafka | `Application.Service/Handlers/PublishOutboxHandler.PublishUnsentEventsAsync` |
+
+The workers that call steps 2 and 4–6 on a timer are in `Application.BackgroundJobs`. The status API is on http://localhost:5080 (it needs a token: `scripts/get-token.sh`). `PaymentInstructions.Migrator` has the same profile, which applies the EF migrations; the database already exists once compose has run, so you only need it to step through the migrations. Afterwards, `docker compose start payment-instructions`.
+
 ## Demo (about 10 minutes)
 
 Every script is in `scripts/`. `scripts/show-data.sh` prints what SSMS would show: instructions, audit trail, inbox and outbox.

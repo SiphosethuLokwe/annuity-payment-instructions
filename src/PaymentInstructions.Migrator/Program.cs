@@ -11,7 +11,8 @@ using PaymentInstructions.Migrator;
 
 // One-off job: apply EF Core migrations with the migration login, then make sure the application's
 // least-privilege login exists (read/write data and use the reference sequence; no schema changes).
-HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+// appsettings.json sits next to the binary; don't depend on the folder it was started from (dotnet run, Visual Studio, container).
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
 await builder.Configuration.ResolveVaultReferencesAsync();
 
 using IHost host = builder.Build();

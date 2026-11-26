@@ -32,7 +32,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     {
         InboxMessage message = await Receive(TestData.ValidActivation());
 
-        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+        int processed = await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(1, processed);
         PaymentInstruction instruction = Assert.Single(_instructions.Instructions);
@@ -54,7 +54,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     {
         InboxMessage message = await ReceiveRaw("{broken", eventId: null);
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxMessageStatus.Rejected, message.Status);
         Assert.Equal(InboxRejectionReason.MalformedPayload, message.RejectionReason);
@@ -68,7 +68,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     {
         InboxMessage message = await Receive(TestData.ValidActivation() with { SchemaVersion = 2 });
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxRejectionReason.UnsupportedSchemaVersion, message.RejectionReason);
     }
@@ -78,7 +78,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     {
         InboxMessage message = await Receive(TestData.ValidActivation() with { PaymentDay = 31 });
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxRejectionReason.InvalidPayload, message.RejectionReason);
         Assert.Contains(nameof(AnnuityActivatedV1.PaymentDay), message.RejectionDetail, StringComparison.Ordinal);
@@ -91,7 +91,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         _eligibility.Result = new EligibilityResult { Outcome = EligibilityOutcome.NotEligible, Reason = "Annuity is suspended." };
         InboxMessage message = await Receive(TestData.ValidActivation());
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxRejectionReason.NotEligible, message.RejectionReason);
         Assert.Empty(_instructions.Instructions);
@@ -103,7 +103,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         _eligibility.Result = new EligibilityResult { Outcome = EligibilityOutcome.NotFound };
         InboxMessage message = await Receive(TestData.ValidActivation());
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxRejectionReason.AnnuityNotFound, message.RejectionReason);
     }
@@ -114,7 +114,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         _instructions.Instructions.Add(TestData.Instruction(reference: "P-1"));
         InboxMessage message = await Receive(TestData.ValidActivation());
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxRejectionReason.ActiveInstructionExists, message.RejectionReason);
         Assert.Single(_instructions.Instructions);
@@ -126,7 +126,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         _eligibility.Unavailable = true;
         InboxMessage message = await Receive(TestData.ValidActivation());
 
-        await Handler().ProcessDueAsync(CancellationToken.None);
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxMessageStatus.Received, message.Status);
         Assert.Equal(1, message.ProcessingAttempts);
@@ -142,9 +142,9 @@ public sealed class CreateInstructionFromInboxHandlerTests
         InboxMessage message = await Receive(TestData.ValidActivation());
         CreateInstructionFromInboxHandler handler = Handler(maxEligibilityAttempts: 2);
 
-        await handler.ProcessDueAsync(CancellationToken.None);
+        await handler.CreateInstructionsFromInboxAsync(CancellationToken.None);
         _time.Advance(TimeSpan.FromMinutes(1));
-        await handler.ProcessDueAsync(CancellationToken.None);
+        await handler.CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(InboxMessageStatus.Failed, message.Status);
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Failed}"));
@@ -156,7 +156,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
         await Receive(TestData.ValidActivation());
         _unitOfWork.FailNextSaveWith = new ConcurrencyConflictException("unique index");
 
-        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+        int processed = await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(0, processed);
         Assert.Equal(1, _unitOfWork.DiscardCount);
@@ -166,7 +166,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     [Fact]
     public async Task ProcessDueAsync_NothingDue_DoesNothing()
     {
-        int processed = await Handler().ProcessDueAsync(CancellationToken.None);
+        int processed = await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
         Assert.Equal(0, processed);
         Assert.Equal(0, _unitOfWork.SaveCount);

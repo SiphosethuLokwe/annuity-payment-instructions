@@ -29,16 +29,16 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         await admin.PostAsJsonAsync("/admin/behaviour", new { mode = "process-then-timeout", count = 1 });
 
         await ConsumeAsync(host, offset: 0, Activation());
-        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.ProcessDueAsync(CancellationToken.None));
-        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitDueAsync(CancellationToken.None));
+        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.CreateInstructionsFromInboxAsync(CancellationToken.None));
+        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitPendingInstructionsAsync(CancellationToken.None));
         PaymentInstructionView afterTimeout = await SingleInstructionAsync(host);
 
         await Task.Delay(TimeSpan.FromMilliseconds(100));
-        await RunAsync<ReconcileInstructionsHandler>(host, h => h.ReconcileDueAsync(CancellationToken.None));
-        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitDueAsync(CancellationToken.None));
+        await RunAsync<ReconcileInstructionsHandler>(host, h => h.ReconcileUnknownInstructionsAsync(CancellationToken.None));
+        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitPendingInstructionsAsync(CancellationToken.None));
         PaymentInstructionView final = await SingleInstructionAsync(host);
         IReadOnlyList<StatusHistoryEntry> history = await HistoryAsync(host, final.Id);
-        await RunAsync<PublishOutboxHandler>(host, h => h.PublishPendingAsync(CancellationToken.None));
+        await RunAsync<PublishOutboxHandler>(host, h => h.PublishUnsentEventsAsync(CancellationToken.None));
 
         Assert.Equal("P-12345", final.Reference);
         Assert.Equal("Unknown", afterTimeout.Status);
@@ -62,7 +62,7 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         StoreActivationResult first = await ConsumeAsync(host, offset: 0, activation);
         StoreActivationResult redelivered = await ConsumeAsync(host, offset: 0, activation);
         StoreActivationResult republished = await ConsumeAsync(host, offset: 1, activation);
-        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.ProcessDueAsync(CancellationToken.None));
+        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.CreateInstructionsFromInboxAsync(CancellationToken.None));
 
         Assert.Equal(StoreActivationResult.Saved, first);
         Assert.Equal(StoreActivationResult.Duplicate, redelivered);
@@ -79,12 +79,12 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         await admin.PostAsJsonAsync("/admin/behaviour", new { mode = "slow", count = 1 });
 
         await ConsumeAsync(host, offset: 0, Activation());
-        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.ProcessDueAsync(CancellationToken.None));
-        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitDueAsync(CancellationToken.None));
+        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.CreateInstructionsFromInboxAsync(CancellationToken.None));
+        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitPendingInstructionsAsync(CancellationToken.None));
         await Task.Delay(TimeSpan.FromMilliseconds(100));
-        await RunAsync<ReconcileInstructionsHandler>(host, h => h.ReconcileDueAsync(CancellationToken.None));
+        await RunAsync<ReconcileInstructionsHandler>(host, h => h.ReconcileUnknownInstructionsAsync(CancellationToken.None));
         PaymentInstructionView afterCheck = await SingleInstructionAsync(host);
-        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitDueAsync(CancellationToken.None));
+        await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitPendingInstructionsAsync(CancellationToken.None));
         PaymentInstructionView final = await SingleInstructionAsync(host);
 
         Assert.Equal("Pending", afterCheck.Status);
@@ -107,10 +107,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         await admin.PostAsJsonAsync("/admin/behaviour", new { mode = "unavailable", count = 10 });
 
         await ConsumeAsync(host, offset: 0, Activation());
-        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.ProcessDueAsync(CancellationToken.None));
+        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.CreateInstructionsFromInboxAsync(CancellationToken.None));
         for (int run = 0; run < 6; run++)
         {
-            await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitDueAsync(CancellationToken.None));
+            await RunAsync<SubmitDueInstructionsHandler>(host, h => h.SubmitPendingInstructionsAsync(CancellationToken.None));
             await Task.Delay(TimeSpan.FromMilliseconds(200));
         }
 
@@ -129,8 +129,8 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         await using EndToEndHost host = new(await sql.CreateDatabaseAsync(), mock.Server.CreateHandler());
 
         await ConsumeAsync(host, offset: 0, Activation(annuityId: "ANN-200001"));
-        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.ProcessDueAsync(CancellationToken.None));
-        await RunAsync<PublishOutboxHandler>(host, h => h.PublishPendingAsync(CancellationToken.None));
+        await RunAsync<CreateInstructionFromInboxHandler>(host, h => h.CreateInstructionsFromInboxAsync(CancellationToken.None));
+        await RunAsync<PublishOutboxHandler>(host, h => h.PublishUnsentEventsAsync(CancellationToken.None));
 
         OutboxEnvelope rejection = Assert.Single(host.Publisher.Published);
         Assert.Equal("annuities.payment-instruction-rejections.v1", rejection.Topic);
@@ -154,7 +154,7 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
     private static async Task<StoreActivationResult> ConsumeAsync(EndToEndHost host, long offset, string payload)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<AnnuityActivatedHandler>().HandleAsync(
+        return await scope.ServiceProvider.GetRequiredService<AnnuityActivatedHandler>().SaveToInboxAsync(
             new ConsumedMessage { Topic = Topic, Partition = 0, Offset = offset, Payload = payload },
             CancellationToken.None);
     }

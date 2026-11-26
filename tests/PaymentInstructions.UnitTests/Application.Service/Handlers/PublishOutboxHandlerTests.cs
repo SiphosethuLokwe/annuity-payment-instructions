@@ -27,7 +27,7 @@ public sealed class PublishOutboxHandlerTests
             .Callback<OutboxEnvelope, CancellationToken>((e, _) => published.Add(e.Id))
             .Returns(Task.CompletedTask);
 
-        int count = await Handler().PublishPendingAsync(CancellationToken.None);
+        int count = await Handler().PublishUnsentEventsAsync(CancellationToken.None);
 
         Assert.Equal(2, count);
         Assert.Equal([1L, 2L], published);
@@ -43,7 +43,7 @@ public sealed class PublishOutboxHandlerTests
         _publisher.Setup(p => p.PublishAsync(It.Is<OutboxEnvelope>(e => e.Id == 1), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("broker down"));
 
-        int count = await Handler().PublishPendingAsync(CancellationToken.None);
+        int count = await Handler().PublishUnsentEventsAsync(CancellationToken.None);
 
         Assert.Equal(0, count);
         _store.Verify(s => s.RecordPublishFailureAsync(1, It.Is<string>(m => m.Contains("broker down", StringComparison.Ordinal)), It.IsAny<CancellationToken>()), Times.Once);
@@ -58,7 +58,7 @@ public sealed class PublishOutboxHandlerTests
         _store.Setup(s => s.ReadUnpublishedAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _store.Setup(s => s.GetOldestUnpublishedCreatedAtAsync(It.IsAny<CancellationToken>())).ReturnsAsync(TestData.Now.AddMinutes(-2));
 
-        await Handler().PublishPendingAsync(CancellationToken.None);
+        await Handler().PublishUnsentEventsAsync(CancellationToken.None);
 
         Assert.Equal(120, _metrics.OutboxOldestUnpublishedAge);
     }
@@ -69,7 +69,7 @@ public sealed class PublishOutboxHandlerTests
         _store.Setup(s => s.ReadUnpublishedAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _store.Setup(s => s.GetOldestUnpublishedCreatedAtAsync(It.IsAny<CancellationToken>())).ReturnsAsync((DateTime?)null);
 
-        await Handler().PublishPendingAsync(CancellationToken.None);
+        await Handler().PublishUnsentEventsAsync(CancellationToken.None);
 
         Assert.Equal(0, _metrics.OutboxOldestUnpublishedAge);
     }

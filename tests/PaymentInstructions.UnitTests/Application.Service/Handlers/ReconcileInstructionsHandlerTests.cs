@@ -29,7 +29,7 @@ public sealed class ReconcileInstructionsHandlerTests
         PaymentInstruction instruction = Unknown();
         _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Succeeded, ExternalPaymentId = "PAY-889", Code = "OK" });
 
-        int reconciled = await Handler().ReconcileDueAsync(CancellationToken.None);
+        int reconciled = await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(1, reconciled);
         Assert.Equal(["P-12345"], _paymentService.StatusQueries);
@@ -45,7 +45,7 @@ public sealed class ReconcileInstructionsHandlerTests
         PaymentInstruction instruction = Unknown();
         _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Failed, Code = "INVALID_BANK_ACCOUNT" });
 
-        await Handler().ReconcileDueAsync(CancellationToken.None);
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Failed, instruction.Status);
     }
@@ -56,7 +56,7 @@ public sealed class ReconcileInstructionsHandlerTests
         PaymentInstruction instruction = Unknown();
         _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.NotFound, Code = "NOT_FOUND" });
 
-        await Handler().ReconcileDueAsync(CancellationToken.None);
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
         Assert.Equal("P-12345", instruction.Reference);
@@ -69,7 +69,7 @@ public sealed class ReconcileInstructionsHandlerTests
         PaymentInstruction instruction = Unknown();
         _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Inconclusive, Code = "HTTP_503" });
 
-        await Handler().ReconcileDueAsync(CancellationToken.None);
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Unknown, instruction.Status);
         Assert.Equal(1, instruction.ReconciliationAttempts);
@@ -85,7 +85,7 @@ public sealed class ReconcileInstructionsHandlerTests
         for (int run = 0; run < 5; run++)
         {
             _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Inconclusive, Code = "HTTP_503" });
-            await handler.ReconcileDueAsync(CancellationToken.None);
+            await handler.ReconcileUnknownInstructionsAsync(CancellationToken.None);
             _time.Advance(TimeSpan.FromHours(1));
         }
 
@@ -103,7 +103,7 @@ public sealed class ReconcileInstructionsHandlerTests
         _time.Advance(TimeSpan.FromMinutes(1));
         _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Succeeded, ExternalPaymentId = "PAY-1", Code = "OK" });
 
-        await Handler().ReconcileDueAsync(CancellationToken.None);
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(PaymentInstructionStatus.Succeeded, instruction.Status);
         Assert.Contains(_unitOfWork.SavedTransitions, t => t.Transition.To == PaymentInstructionStatus.Unknown);
@@ -117,7 +117,7 @@ public sealed class ReconcileInstructionsHandlerTests
         instruction.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
         _instructions.Instructions.Add(instruction);
 
-        int reconciled = await Handler().ReconcileDueAsync(CancellationToken.None);
+        int reconciled = await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
         Assert.Equal(0, reconciled);
         Assert.Equal(PaymentInstructionStatus.Submitting, instruction.Status);

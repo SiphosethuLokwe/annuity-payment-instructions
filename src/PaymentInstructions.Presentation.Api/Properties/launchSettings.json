@@ -1,11 +1,22 @@
 {
   "profiles": {
-    "PaymentInstructions.Host": {
+    "Debug against docker compose": {
       "commandName": "Project",
       "launchBrowser": false,
       "applicationUrl": "http://localhost:5080",
       "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development"
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/"
       }
     }
   }

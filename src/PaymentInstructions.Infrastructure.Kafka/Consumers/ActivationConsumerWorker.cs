@@ -62,7 +62,7 @@ internal sealed class ActivationConsumerWorker(
                     continue;
                 }
 
-                await HandleAsync(consumer, result, stoppingToken);
+                await SaveToInboxThenStoreOffsetAsync(consumer, result, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -89,13 +89,13 @@ internal sealed class ActivationConsumerWorker(
         }
     }
 
-    private async Task HandleAsync(IConsumer<string, string> consumer, ConsumeResult<string, string> result, CancellationToken stoppingToken)
+    private async Task SaveToInboxThenStoreOffsetAsync(IConsumer<string, string> consumer, ConsumeResult<string, string> result, CancellationToken stoppingToken)
     {
         try
         {
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             AnnuityActivatedHandler handler = scope.ServiceProvider.GetRequiredService<AnnuityActivatedHandler>();
-            await handler.HandleAsync(
+            await handler.SaveToInboxAsync(
                 new ConsumedMessage
                 {
                     Topic = result.Topic,

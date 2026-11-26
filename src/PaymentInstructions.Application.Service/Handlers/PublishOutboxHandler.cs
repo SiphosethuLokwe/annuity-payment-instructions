@@ -22,7 +22,7 @@ public sealed class PublishOutboxHandler(
 {
     private const int LastErrorMaxLength = 500;
 
-    public async Task<int> PublishPendingAsync(CancellationToken cancellationToken)
+    public async Task<int> PublishUnsentEventsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<OutboxEnvelope> pending = await store.ReadUnpublishedAsync(options.Value.BatchSize, cancellationToken);
 

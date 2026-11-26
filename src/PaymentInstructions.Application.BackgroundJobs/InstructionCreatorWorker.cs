@@ -11,5 +11,5 @@ internal sealed class InstructionCreatorWorker(IServiceScopeFactory scopeFactory
     protected override string WorkerName => WorkerNames.InstructionCreator;
 
     protected override Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-        services.GetRequiredService<CreateInstructionFromInboxHandler>().ProcessDueAsync(cancellationToken);
+        services.GetRequiredService<CreateInstructionFromInboxHandler>().CreateInstructionsFromInboxAsync(cancellationToken);
 }

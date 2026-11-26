@@ -31,9 +31,9 @@ public sealed class ReconcileInstructionsHandler(
 
     private readonly ProcessingOptions _options = options.Value;
 
-    public async Task<int> ReconcileDueAsync(CancellationToken cancellationToken)
+    public async Task<int> ReconcileUnknownInstructionsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<PaymentInstruction> claimed = await ClaimAsync(cancellationToken);
+        IReadOnlyList<PaymentInstruction> claimed = await ClaimUnknownInstructionsAsync(cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -44,7 +44,7 @@ public sealed class ReconcileInstructionsHandler(
         {
             try
             {
-                await ReconcileOneAsync(instruction, cancellationToken);
+                await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);
                 reconciled++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -58,7 +58,7 @@ public sealed class ReconcileInstructionsHandler(
         return reconciled;
     }
 
-    private async Task<IReadOnlyList<PaymentInstruction>> ClaimAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<PaymentInstruction>> ClaimUnknownInstructionsAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -93,7 +93,7 @@ public sealed class ReconcileInstructionsHandler(
         }
     }
 
-    private async Task ReconcileOneAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task CheckStatusWithPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         StatusLookup lookup = await paymentService.GetStatusAsync(instruction.Reference, cancellationToken);
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;

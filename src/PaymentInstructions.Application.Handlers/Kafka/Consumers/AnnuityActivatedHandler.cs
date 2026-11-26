@@ -18,7 +18,7 @@ public sealed class AnnuityActivatedHandler(
     IPaymentInstructionMetrics metrics,
     ILogger<AnnuityActivatedHandler> logger)
 {
-    public async Task<StoreActivationResult> HandleAsync(ConsumedMessage message, CancellationToken cancellationToken)
+    public async Task<StoreActivationResult> SaveToInboxAsync(ConsumedMessage message, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
 

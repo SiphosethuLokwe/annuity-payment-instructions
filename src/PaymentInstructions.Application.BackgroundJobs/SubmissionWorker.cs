@@ -11,5 +11,5 @@ internal sealed class SubmissionWorker(IServiceScopeFactory scopeFactory, IPayme
     protected override string WorkerName => WorkerNames.SubmissionWorker;
 
     protected override Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-        services.GetRequiredService<SubmitDueInstructionsHandler>().SubmitDueAsync(cancellationToken);
+        services.GetRequiredService<SubmitDueInstructionsHandler>().SubmitPendingInstructionsAsync(cancellationToken);
 }

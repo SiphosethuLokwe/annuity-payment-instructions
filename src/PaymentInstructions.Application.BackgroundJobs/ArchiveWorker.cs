@@ -28,7 +28,7 @@ internal sealed class ArchiveWorker(IServiceScopeFactory scopeFactory, IPaymentI
             return 0;
         }
 
-        ArchiveRunResult result = await services.GetRequiredService<ArchiveFinishedMessagesHandler>().ArchiveAsync(cancellationToken);
+        ArchiveRunResult result = await services.GetRequiredService<ArchiveFinishedMessagesHandler>().ArchiveFinishedMessagesAsync(cancellationToken);
         _lastRunDate = DateOnly.FromDateTime(nowUtc);
         return result.InboxRows + result.OutboxRows;
     }
