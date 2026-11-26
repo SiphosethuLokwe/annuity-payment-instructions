@@ -32,10 +32,16 @@ BEGIN TRANSACTION;
 COMMIT;"
 
 # The mock remembers payments by reference; with the sequence restarted, a remembered P-12345 would look like a reused key.
-curl -s -X DELETE http://localhost:8090/admin/payments -o /dev/null -w "mock payments cleared (%{http_code})\n" \
-  || echo "mock Payment Service not reachable on :8090, its payments were not cleared" >&2
-curl -s -X DELETE http://localhost:8090/admin/behaviour -o /dev/null -w "mock behaviour cleared (%{http_code})\n" \
-  || echo "mock Payment Service not reachable on :8090, its queued behaviour was not cleared" >&2
+# Judged by the HTTP status: -o /dev/null fails in Git Bash once path conversion is off. Both answers have no body.
+clear_mock() {
+  local code
+  code=$(curl -s -X DELETE "http://localhost:8090/admin/$1" -w "%{http_code}" || true)
+  if [[ "$code" == 2* ]]; then echo "mock $1 cleared ($code)"
+  else echo "mock Payment Service did not clear $1 (HTTP ${code:-no answer}); is it running on :8090?" >&2
+  fi
+}
+clear_mock payments
+clear_mock behaviour
 
 sql "SELECT 'PaymentInstruction' AS [Table], COUNT(*) AS [Rows] FROM [dbo].[PaymentInstruction]
 UNION ALL SELECT 'PaymentInstructionAudit', COUNT(*) FROM [dbo].[PaymentInstructionAudit]
