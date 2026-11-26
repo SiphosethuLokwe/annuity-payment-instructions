@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Application.Constants\PaymentInstructions.Application.Constants.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Handlers\PaymentInstructions.Application.Handlers.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Models\PaymentInstructions.Application.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Interfaces\PaymentInstructions.Domain.Interfaces.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Observability\PaymentInstructions.Domain.Observability.csproj" />
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" />
+  </ItemGroup>
+</Project>

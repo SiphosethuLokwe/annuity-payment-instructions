@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Application.Constants\PaymentInstructions.Application.Constants.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Events\PaymentInstructions.Application.Events.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Models\PaymentInstructions.Application.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Entities\PaymentInstructions.Domain.Entities.csproj" />
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+</Project>

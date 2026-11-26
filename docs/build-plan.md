@@ -16,18 +16,49 @@ All phases 0–7 are built. 282 tests pass. The full stack was run with `docker 
 - **Vault gives each application its own token** with a read-only policy for its path (more than the plan asked for).
 - **Docker Hub isn't used:** this machine's Docker Hub login token has expired, so every image comes from MCR, Quay, GHCR or ECR. Testcontainers needs `TESTCONTAINERS_RYUK_DISABLED=true` here for the same reason.
 - **Some tests were written alongside the code rather than strictly before it** (infrastructure and host).
+- **Restructured to the TFG project layout** (2026-11-26): one project per responsibility (Domain.Entities, Application.Service, Application.BackgroundJobs, Infrastructure.Persistence, Presentation.Api, ...), one unit and one integration test project. No behaviour changed; every test was kept.
 
 ## Solution layout
 ```
 src/
-  PaymentInstructions.Domain/          aggregate, state machine, inbox/outbox/audit entities, enums
-  PaymentInstructions.Application/     ports, activation contract + validator, handlers, options
-  PaymentInstructions.Infrastructure/  EF Core + migrations, Kafka, payment client + token, Vault, metrics
-  PaymentInstructions.Host/            consumer, workers, status API, health, Serilog, OpenTelemetry
-  PaymentInstructions.Migrator/        one-off: apply migrations, create the least-privilege app login
-  MockPaymentService/                  fake external Payment Service with fault modes
-  Gateway/                             YARP: token + scope + rate limit
-tests/ (mirrors src)
+  Domain (no dependencies outside .NET)
+  PaymentInstructions.Domain.Entities/       one class per table: PaymentInstruction (state machine), InboxMessage, OutboxMessage,
+                                             PaymentInstructionAudit, status lookups; Enums/, Exceptions/
+  PaymentInstructions.Domain.Models/         data passed between layers: submission, outcomes, eligibility, query views
+  PaymentInstructions.Domain.Interfaces/     ports to the outside: Payment Service, eligibility, event publisher, randomness
+  PaymentInstructions.Domain.Repository/     repository interfaces: instructions, inbox, outbox, archive, references, reads
+  PaymentInstructions.Domain.UnitOfWork/     IPaymentInstructionsUnitOfWork
+  PaymentInstructions.Domain.Observability/  metric definitions, outcome labels, worker names
+
+  Application (business logic; never references Infrastructure)
+  PaymentInstructions.Application.Events/        Kafka contracts: V1/Consumed (AnnuityActivatedV1), V1/Produced (status, rejection)
+  PaymentInstructions.Application.Handlers/      Kafka/Consumers/AnnuityActivatedHandler: saves an activation to the inbox
+  PaymentInstructions.Application.Service/       Handlers/: create instruction, submit, reconcile, publish outbox, archive
+  PaymentInstructions.Application.BackgroundJobs/ the workers (hosted services) that run those handlers on a schedule
+  PaymentInstructions.Application.Validators/    FluentValidation rules for the activation event
+  PaymentInstructions.Application.Models/        Configuration/: every options class
+  PaymentInstructions.Application.Constants/     identifier patterns, frequency codes, health-check tags
+  PaymentInstructions.Application.Helpers/       activation JSON parsing, retry backoff
+  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: token provider + bearer handler
+  PaymentInstructions.Application.Thirdparty.PaymentApi/     the Payment Service client and its resilience pipeline
+  PaymentInstructions.Application.Thirdparty.EligibilityApi/ the eligibility stub
+
+  Infrastructure (technology)
+  PaymentInstructions.Infrastructure.Persistence/  EF Core: Context/, Mappings/, Repositories/, UnitOfWork/, Sql/, Migrations/
+  PaymentInstructions.Infrastructure.Kafka/        producer, the annuity-activated consumer (hosted service), health check
+  PaymentInstructions.Infrastructure.Observability/ Prometheus metrics
+  PaymentInstructions.Infrastructure.Vault/        VAULT:path:key configuration resolution
+
+  Presentation
+  PaymentInstructions.Presentation.Api/  Program, Dependencies/ (wiring), Endpoints/ (status API, health), Security/
+
+  PaymentInstructions.Migrator/          one-off: migrations + least-privilege app login
+  MockPaymentService/                    the unreliable Payment Service, with fault injection
+  Gateway/                               YARP: token, scope and rate limit
+tests/
+  PaymentInstructions.UnitTests/         folders mirror the source projects (Domain.Entities/, Application.Service/Handlers/, ...)
+  PaymentInstructions.IntegrationTests/  real SQL Server (Testcontainers) and end to end with the real mock
+  MockPaymentService.Tests/, Gateway.Tests/
 deploy/   keycloak realm, vault seed, kafka jaas + init
 monitoring/prometheus/   alerts.yml + promtool tests
 scripts/  publish-activation, get-token, set-mock-behaviour

@@ -165,7 +165,7 @@ services:
   payment-instructions:
     build:
       context: .
-      dockerfile: src/PaymentInstructions.Host/Dockerfile
+      dockerfile: src/PaymentInstructions.Presentation.Api/Dockerfile
     environment:
       VAULT_TOKEN: ${VAULT_SERVICE_TOKEN}
       Vault__Address: http://vault:8200

@@ -1,0 +1,14 @@
+{
+  "profiles": {
+    "Debug against docker compose": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-db-migrations-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__Migrations": "VAULT:db-migrations:sql_connection_string_local",
+        "Migrator__AppLoginPassword": "VAULT:db-migrations:app_login_password"
+      }
+    }
+  }
+}

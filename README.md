@@ -34,7 +34,26 @@ Every image comes from MCR, Quay, GHCR or AWS ECR Public, so no Docker Hub login
 
 The service itself is not published to the host. HTTP goes through the gateway, and work arrives through Kafka.
 
-In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit` and `vw_InboxMessage`. They show status names instead of numbers.
+In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `vw_InboxMessage` and `vw_RejectedInboxMessage`. They show status names instead of numbers. A rejected activation leaves the inbox straight away and is kept, with its payload and reason, in `RejectedInboxMessage`.
+
+## Debugging in Visual Studio
+
+Run the infrastructure in Docker and the service in Visual Studio, so you can step through it from the Kafka message to the payment.
+
+1. `docker compose up -d`, then `docker compose stop payment-instructions`. Otherwise the container and Visual Studio share the Kafka partitions and both pick up work.
+2. Start `PaymentInstructions.Presentation.Api` with the launch profile **Debug against docker compose**. It reaches SQL Server on `localhost,14333`, Kafka on `localhost:29092`, Keycloak on `8180`, Vault on `8200` and the mock on `8090`. Secrets still come from Vault, through keys whose connection strings point at `localhost`.
+3. `scripts/publish-activation.sh ANN-123456` and follow it through the code (the order it runs in):
+
+| Step | Where to put the breakpoint |
+|---|---|
+| 1. Kafka message arrives, saved to the inbox, then the offset is stored | `Infrastructure.Kafka/Consumers/ActivationConsumerWorker.SaveToInboxThenStoreOffsetAsync` → `Application.Handlers/Kafka/Consumers/AnnuityActivatedHandler.SaveToInboxAsync` |
+| 2. Validate, check eligibility, create the instruction (P-xxxxx) | `Application.Service/Handlers/CreateInstructionFromInboxHandler.ValidateAndCreateInstructionAsync` |
+| 3. Audit row and outbox event written in the same save | `Infrastructure.Persistence/Context/PaymentInstructionsDbContext.SaveChangesAsync` |
+| 4. Claim and send to the Payment Service | `Application.Service/Handlers/SubmitDueInstructionsHandler.SendToPaymentServiceAsync` → `Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient` |
+| 5. After a timeout: check the status | `Application.Service/Handlers/ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync` (set `scripts/mock-behaviour.sh process-then-timeout` first) |
+| 6. Status event published to Kafka | `Application.Service/Handlers/PublishOutboxHandler.PublishUnsentEventsAsync` |
+
+The workers that call steps 2 and 4–6 on a timer are in `Application.BackgroundJobs`. The status API is on http://localhost:5080 (it needs a token: `scripts/get-token.sh`). `PaymentInstructions.Migrator` has the same profile, which applies the EF migrations; the database already exists once compose has run, so you only need it to step through the migrations. Afterwards, `docker compose start payment-instructions`.
 
 ## Demo (about 10 minutes)
 
@@ -67,8 +86,8 @@ scripts/show-data.sh                              # Unknown → Pending → Subm
 ```bash
 scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111
 scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111   # same eventId: ignored
-scripts/publish-raw.sh '{not json'                                                   # kept, Rejected: MalformedPayload
-scripts/publish-activation.sh ANN-200001                                             # suspended: Rejected: NotEligible
+scripts/publish-raw.sh '{not json'                                                   # kept in RejectedInboxMessage: MalformedPayload
+scripts/publish-activation.sh ANN-200001                                             # suspended: RejectedInboxMessage, NotEligible
 ```
 
 **5. Endless retries are impossible.**
@@ -93,14 +112,12 @@ dotnet test PaymentInstructions.slnx
 
 | Project | Tests | What it covers |
 |---|---|---|
-| Domain.Tests | 39 | State machine: every transition, attempt limits, lease expiry, inbox lifecycle |
-| Application.Tests | 82 | Validation rules, backoff, every handler path (fakes), dependency rules |
-| Infrastructure.Tests | 66 | **Real SQL Server** (Testcontainers): unique indexes, two workers never claiming the same row, row-version conflicts, audit + outbox in one save, archiving only finished rows, views; Payment Service classification through the real Polly pipeline (timeout → Unknown, no POST retry, GET retried); token caching |
-| Host.Tests | 25 | Status API security (401/403/audience/expiry); **end to end with SQL Server and the real mock**: P-12345 timeout, duplicate activation, never received, retry limit, rejection published |
+| PaymentInstructions.UnitTests | 207 | State machine: every transition, attempt limits, lease expiry, inbox lifecycle; validation rules, backoff, every handler path (fakes); Payment Service classification through the real Polly pipeline (timeout → Unknown, no POST retry, GET retried); token caching; the layer rules for every project |
+| PaymentInstructions.IntegrationTests | 45 | **Real SQL Server** (Testcontainers): unique indexes, two workers never claiming the same row, row-version conflicts, audit + outbox in one save, archiving only finished rows, views; status API security (401/403/audience/expiry); **end to end with SQL Server and the real mock**: P-12345 timeout, duplicate activation, never received, retry limit, rejection published |
 | MockPaymentService.Tests | 46 | Idempotency by key, every fault mode, token checks |
 | Gateway.Tests | 24 | Token and scope checks, forwarding, rate limiting |
 
-Line coverage: Domain 98.5%, Application 85.7%. Alert rules have `promtool` tests:
+Line coverage: Domain code 98.5%, Application code 85.7%. Alert rules have `promtool` tests:
 ```bash
 docker run --rm -v "$PWD/monitoring/prometheus:/rules" --entrypoint promtool quay.io/prometheus/prometheus:v3.5.0 test rules /rules/tests/alerts_test.yml
 ```
@@ -109,16 +126,48 @@ The integration tests need Docker. If Docker Hub can't be reached (Testcontainer
 
 ## Repository layout
 
+The projects follow the TFG layout: each project has one job, and its name says what it is.
+
 ```
 src/
-  PaymentInstructions.Domain/          the instruction aggregate and its state machine; inbox message
-  PaymentInstructions.Application/     ports, activation contract + validation, handlers, retry backoff
-  PaymentInstructions.Infrastructure/  EF Core + migrations, SQL claims and archive, Kafka, Payment Service client, Vault, metrics
-  PaymentInstructions.Host/            Kafka consumer, background workers, status API, health, logging, tracing
-  PaymentInstructions.Migrator/        one-off: migrations + least-privilege app login
-  MockPaymentService/                  the unreliable Payment Service, with fault injection
-  Gateway/                             YARP: token, scope and rate limit
-tests/                                 mirrors src
+  Domain (no dependencies outside .NET)
+  PaymentInstructions.Domain.Entities/       one class per table: PaymentInstruction (state machine), InboxMessage, OutboxMessage,
+                                             PaymentInstructionAudit, status lookups; Enums/, Exceptions/
+  PaymentInstructions.Domain.Models/         data passed between layers: submission, outcomes, eligibility, query views
+  PaymentInstructions.Domain.Interfaces/     ports to the outside: Payment Service, eligibility, event publisher, randomness
+  PaymentInstructions.Domain.Repository/     repository interfaces: instructions, inbox, outbox, archive, references, reads
+  PaymentInstructions.Domain.UnitOfWork/     IPaymentInstructionsUnitOfWork
+  PaymentInstructions.Domain.Observability/  metric definitions, outcome labels, worker names
+
+  Application (business logic; never references Infrastructure)
+  PaymentInstructions.Application.Events/        Kafka contracts: V1/Consumed (AnnuityActivatedV1), V1/Produced (status, rejection)
+  PaymentInstructions.Application.Handlers/      Kafka/Consumers/AnnuityActivatedHandler: saves an activation to the inbox
+  PaymentInstructions.Application.Service/       Handlers/: create instruction, submit, reconcile, publish outbox, archive
+  PaymentInstructions.Application.BackgroundJobs/ the workers (hosted services) that run those handlers on a schedule
+  PaymentInstructions.Application.Validators/    FluentValidation rules for the activation event
+  PaymentInstructions.Application.Models/        Configuration/: every options class
+  PaymentInstructions.Application.Constants/     identifier patterns, frequency codes, health-check tags
+  PaymentInstructions.Application.Helpers/       activation JSON parsing, retry backoff
+  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: token provider + bearer handler
+  PaymentInstructions.Application.Thirdparty.PaymentApi/     the Payment Service client and its resilience pipeline
+  PaymentInstructions.Application.Thirdparty.EligibilityApi/ the eligibility stub
+
+  Infrastructure (technology)
+  PaymentInstructions.Infrastructure.Persistence/  EF Core: Context/, Mappings/, Repositories/, UnitOfWork/, Sql/, Migrations/
+  PaymentInstructions.Infrastructure.Kafka/        producer, the annuity-activated consumer (hosted service), health check
+  PaymentInstructions.Infrastructure.Observability/ Prometheus metrics
+  PaymentInstructions.Infrastructure.Vault/        VAULT:path:key configuration resolution
+
+  Presentation
+  PaymentInstructions.Presentation.Api/  Program, Dependencies/ (wiring), Endpoints/ (status API, health), Security/
+
+  PaymentInstructions.Migrator/          one-off: migrations + least-privilege app login
+  MockPaymentService/                    the unreliable Payment Service, with fault injection
+  Gateway/                               YARP: token, scope and rate limit
+tests/
+  PaymentInstructions.UnitTests/         folders mirror the source projects (Domain.Entities/, Application.Service/Handlers/, ...)
+  PaymentInstructions.IntegrationTests/  real SQL Server (Testcontainers) and end to end with the real mock
+  MockPaymentService.Tests/, Gateway.Tests/
 deploy/                                Kafka (SASL, ACLs, topics), Keycloak realm, Vault seed
 monitoring/prometheus/                 scrape config, alert rules, promtool tests
 scripts/                               demo helpers

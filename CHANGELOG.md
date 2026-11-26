@@ -4,7 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- The inbox repository only stages changes, like every other repository: the consumer saves new messages through the unit of work, and the instruction creator claims inbox rows inside a unit-of-work transaction (the same pattern as the submission and reconciliation claims). A unique-index violation is now reported as `DuplicateKeyException`; `ConcurrencyConflictException` means a row-version clash only.
+- A rejected activation (malformed, invalid, not eligible, already active) moves out of `InboxMessage` into a new `RejectedInboxMessage` table in the same save as its rejection event, so the inbox only holds work in progress. The new table keeps the payload and reason, blocks redeliveries by `EventId` and Kafka position, is archived nightly to `archive.RejectedInboxMessage`, and has the view `vw_RejectedInboxMessage`. The migration moves existing rejected rows.
+- Restructured the solution to the TFG project layout: Domain (Entities, Models, Interfaces, Repository, UnitOfWork, Observability), Application (Events, Handlers, Service, BackgroundJobs, Validators, Models, Constants, Helpers, Authentication, Thirdparty.PaymentApi, Thirdparty.EligibilityApi), Infrastructure (Persistence, Kafka, Observability, Vault) and Presentation.Api. Each project registers its own services. Tests are now one unit and one integration project whose folders mirror the source projects. No behaviour change.
+- Renamed handler and worker methods to say what they do, e.g. `ProcessOneAsync` → `ValidateAndCreateInstructionAsync`, `SubmitOneAsync` → `SendToPaymentServiceAsync`, `ReconcileOneAsync` → `CheckStatusWithPaymentServiceAsync`, `HandleAsync` → `SaveToInboxAsync`.
+- The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.
+
+### Fixed
+- The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
+
 ### Added
+- Visual Studio launch profiles (`Debug against docker compose`) for the API and the Migrator, and Vault keys with `localhost` connection strings, so the service can be debugged against the compose infrastructure.
 - Architecture design (version 2): Kafka in with an inbox, outbox for status events, archiving, status lookup tables, security with Keycloak, Vault and a gateway.
 - Domain model: the payment instruction state machine with attempt limits and a submission lease, and the inbox message lifecycle.
 - Application layer: activation contract and validation; handlers for storing activations, creating instructions, submitting, reconciling, publishing the outbox and archiving; capped exponential backoff with jitter.

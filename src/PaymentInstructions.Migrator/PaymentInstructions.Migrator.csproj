@@ -3,7 +3,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\PaymentInstructions.Infrastructure\PaymentInstructions.Infrastructure.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Infrastructure.Persistence\PaymentInstructions.Infrastructure.Persistence.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Infrastructure.Vault\PaymentInstructions.Infrastructure.Vault.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
   <ItemGroup>
