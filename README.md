@@ -38,9 +38,12 @@ In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `v
 
 ## Debugging in Visual Studio
 
+Step-by-step, one Kafka UI message per scenario: [docs/manual-test-scenarios.md](docs/manual-test-scenarios.md).
+
+
 Run the infrastructure in Docker and the service in Visual Studio, so you can step through it from the Kafka message to the payment.
 
-1. `docker compose up -d`, then `docker compose stop payment-instructions`. Otherwise the container and Visual Studio share the Kafka partitions and both pick up work.
+1. `docker compose up -d`, then `docker compose stop payment-instructions`. Otherwise the container and Visual Studio share the Kafka partitions and both pick up work. To call your Visual Studio session through the gateway as well: `docker compose -f docker-compose.yml -f docker-compose.debug.yml up -d --no-deps gateway`.
 2. Start `PaymentInstructions.Presentation.Api` with the launch profile **Debug against docker compose**. It reaches SQL Server on `localhost,14333`, Kafka on `localhost:29092`, Keycloak on `8180`, Vault on `8200` and the mock on `8090`. Secrets still come from Vault, through keys whose connection strings point at `localhost`.
 3. `scripts/publish-activation.sh ANN-123456` and follow it through the code (the order it runs in):
 
