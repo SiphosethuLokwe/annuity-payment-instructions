@@ -59,7 +59,7 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task SaveChangesAsync_InboxRejection_WritesARejectionEvent()
+    public async Task SaveChangesAsync_MessageMovedToRejected_WritesARejectionEvent()
     {
         string connectionString = await sql.CreateDatabaseAsync();
         InboxMessage message = Builders.Inbox(1);
@@ -67,7 +67,8 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         {
             db.InboxMessages.Add(message);
             await db.SaveChangesAsync();
-            message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now);
+            db.RejectedInboxMessages.Add(message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now));
+            db.InboxMessages.Remove(message);
             await db.SaveChangesAsync();
         }
 

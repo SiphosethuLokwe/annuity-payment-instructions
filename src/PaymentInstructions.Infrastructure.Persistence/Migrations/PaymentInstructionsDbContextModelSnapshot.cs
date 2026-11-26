@@ -65,13 +65,6 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("ReceivedAtUtc")
                         .HasColumnType("datetime2(7)");
 
-                    b.Property<string>("RejectionDetail")
-                        .HasColumnType("nvarchar(500)");
-
-                    b.Property<string>("RejectionReason")
-                        .HasColumnType("varchar(50)")
-                        .HasColumnName("RejectionReasonCode");
-
                     b.Property<byte>("Status")
                         .HasColumnType("tinyint")
                         .HasColumnName("StatusId");
@@ -94,7 +87,7 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ProcessedAtUtc")
                         .HasDatabaseName("IX_InboxMessage_Archivable")
-                        .HasFilter("[StatusId] IN (2, 3)");
+                        .HasFilter("[StatusId] = 2");
 
                     b.HasIndex("Status");
 
@@ -133,11 +126,6 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         {
                             Id = (byte)2,
                             Name = "Processed"
-                        },
-                        new
-                        {
-                            Id = (byte)3,
-                            Name = "Rejected"
                         },
                         new
                         {

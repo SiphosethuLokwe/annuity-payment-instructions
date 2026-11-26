@@ -44,16 +44,13 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
             instruction.ClearRecordedTransitions();
         }
 
-        foreach (InboxMessage message in inbox.Messages.Concat(inbox.Removed).Where(m => m.RecordedRejection is not null))
-        {
-            SavedRejections.Add(message.RecordedRejection!);
-            message.ClearRecordedRejection();
-        }
+        SavedRejections.AddRange(inbox.NewlyRejected);
+        inbox.NewlyRejected.Clear();
 
         return Task.CompletedTask;
     }
 
-    public List<InboxRejection> SavedRejections { get; } = [];
+    public List<RejectedInboxMessage> SavedRejections { get; } = [];
 
     public Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
     {

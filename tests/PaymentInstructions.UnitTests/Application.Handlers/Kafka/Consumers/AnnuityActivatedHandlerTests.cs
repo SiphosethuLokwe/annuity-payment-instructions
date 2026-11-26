@@ -90,8 +90,7 @@ public sealed class StoreActivationMessageHandlerTests
     {
         string payload = TestData.Json(TestData.ValidActivation());
         InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 42, payload, TestData.Now);
-        original.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-100245", TestData.Now);
-        _inbox.Rejected.Add(RejectedInboxMessage.From(original));
+        _inbox.Rejected.Add(original.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-100245", TestData.Now));
 
         StoreActivationResult result = await _handler.SaveToInboxAsync(Message(43, payload), CancellationToken.None);
 

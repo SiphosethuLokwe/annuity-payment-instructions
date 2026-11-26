@@ -10,8 +10,8 @@ using PaymentInstructions.Infrastructure.Persistence.Factories;
 namespace PaymentInstructions.Infrastructure.Persistence.Context;
 
 /// <summary>
-/// Every save turns recorded status transitions into audit rows and outbox events, and recorded inbox
-/// rejections into outbox events, inside the same SaveChanges (one database transaction). A status change
+/// Every save turns recorded status transitions into audit rows and outbox events, and every message newly
+/// moved to RejectedInboxMessage into a rejection event, inside the same SaveChanges (one database transaction). A status change
 /// can therefore never be saved without its audit row and its event, or the other way round.
 /// </summary>
 public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstructionsDbContext> options, IOptions<KafkaTopicOptions> topics)
@@ -37,12 +37,11 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
         List<PaymentInstruction> changedInstructions = [.. ChangeTracker.Entries<PaymentInstruction>()
             .Select(e => e.Entity)
             .Where(i => i.RecordedTransitions.Count > 0)];
-        // Includes messages being moved out of the inbox: EF still tracks them (as Deleted) until the save.
-        List<InboxMessage> rejectedMessages = [.. ChangeTracker.Entries<InboxMessage>()
-            .Select(e => e.Entity)
-            .Where(m => m.RecordedRejection is not null)];
+        List<RejectedInboxMessage> newlyRejected = [.. ChangeTracker.Entries<RejectedInboxMessage>()
+            .Where(e => e.State == EntityState.Added)
+            .Select(e => e.Entity)];
 
-        AddAuditAndOutboxRows(changedInstructions, rejectedMessages);
+        AddAuditAndOutboxRows(changedInstructions, newlyRejected);
 
         int written;
         try
@@ -59,7 +58,6 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
         }
 
         changedInstructions.ForEach(i => i.ClearRecordedTransitions());
-        rejectedMessages.ForEach(m => m.ClearRecordedRejection());
         return written;
     }
 
@@ -72,7 +70,7 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(PaymentInstructionsDbContext).Assembly);
     }
 
-    private void AddAuditAndOutboxRows(List<PaymentInstruction> changedInstructions, List<InboxMessage> rejectedMessages)
+    private void AddAuditAndOutboxRows(List<PaymentInstruction> changedInstructions, List<RejectedInboxMessage> newlyRejected)
     {
         string? traceId = Activity.Current?.TraceId.ToHexString();
 
@@ -95,9 +93,9 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
             }
         }
 
-        foreach (InboxMessage message in rejectedMessages)
+        foreach (RejectedInboxMessage rejected in newlyRejected)
         {
-            OutboxMessages.Add(OutboxMessageFactory.Rejected(message.RecordedRejection!, _topics));
+            OutboxMessages.Add(OutboxMessageFactory.Rejected(rejected, _topics));
         }
     }
 }

@@ -1,6 +1,5 @@
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
-using PaymentInstructions.Domain.Entities.Exceptions;
 using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Domain.Entities;
@@ -8,13 +7,12 @@ namespace PaymentInstructions.UnitTests.Domain.Entities;
 public sealed class RejectedInboxMessageTests
 {
     [Fact]
-    public void From_RejectedMessage_KeepsTheOriginalMessageAndWhyItWasRejected()
+    public void Reject_ValidMessage_KeepsTheOriginalMessageAndWhyItWasRejected()
     {
         Guid eventId = Guid.NewGuid();
         InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 2, 41, "{\"annuityId\":\"ANN-200001\"}", TestData.Now);
-        message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", TestData.Now.AddSeconds(5));
 
-        RejectedInboxMessage rejected = RejectedInboxMessage.From(message);
+        RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", TestData.Now.AddSeconds(5));
 
         Assert.Equal(message.Id, rejected.Id);
         Assert.Equal(eventId, rejected.EventId);
@@ -30,12 +28,11 @@ public sealed class RejectedInboxMessageTests
     }
 
     [Fact]
-    public void From_MalformedMessageWithoutAnEventId_IsStillKeptByItsKafkaPosition()
+    public void Reject_MalformedMessageWithoutAnEventId_IsStillKeptByItsKafkaPosition()
     {
         InboxMessage message = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", TestData.Now);
-        message.Reject(InboxRejectionReason.MalformedPayload, "Not JSON.", null, TestData.Now);
 
-        RejectedInboxMessage rejected = RejectedInboxMessage.From(message);
+        RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.MalformedPayload, "Not JSON.", null, TestData.Now);
 
         Assert.Null(rejected.EventId);
         Assert.Null(rejected.AnnuityId);
@@ -44,10 +41,12 @@ public sealed class RejectedInboxMessageTests
     }
 
     [Fact]
-    public void From_MessageThatWasNotRejected_Throws()
+    public void Reject_LongDetail_IsTruncatedToTheColumnLength()
     {
         InboxMessage message = InboxMessage.Receive(Guid.NewGuid(), "annuities.activated.v1", 0, 1, "{}", TestData.Now);
 
-        Assert.Throws<DomainRuleException>(() => RejectedInboxMessage.From(message));
+        RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.InvalidPayload, new string('x', 2000), null, TestData.Now);
+
+        Assert.Equal(RejectedInboxMessage.DetailMaxLength, rejected.Detail.Length);
     }
 }

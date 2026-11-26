@@ -46,7 +46,12 @@ internal sealed class FakeInboxRepository : IInboxRepository
         }
     }
 
-    public void DiscardPending() => Pending.Clear();
+    public void DiscardPending()
+    {
+        Pending.Clear();
+        NewlyRejected.ForEach(r => Rejected.Remove(r));
+        NewlyRejected.Clear();
+    }
 
     public Task<IReadOnlyList<InboxMessage>> LockDueAsync(int batchSize, DateTime nowUtc, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<InboxMessage>>([.. Messages
@@ -60,9 +65,13 @@ internal sealed class FakeInboxRepository : IInboxRepository
     public Task<bool> IsAlreadyRejectedAsync(InboxMessage message, CancellationToken cancellationToken) =>
         Task.FromResult(Rejected.Exists(r => SameEventOrPosition(r.EventId, r.Topic, r.Partition, r.Offset, message)));
 
-    public void MoveToRejected(InboxMessage message)
+    /// <summary>Rejected since the last save: a real save writes a rejection event for each (EF's Added state).</summary>
+    public List<RejectedInboxMessage> NewlyRejected { get; } = [];
+
+    public void MoveToRejected(InboxMessage message, RejectedInboxMessage rejected)
     {
-        Rejected.Add(RejectedInboxMessage.From(message));
+        Rejected.Add(rejected);
+        NewlyRejected.Add(rejected);
         Remove(message);
     }
 

@@ -59,27 +59,24 @@ public sealed class InboxMessageTests
     }
 
     [Fact]
-    public void Reject_Received_RecordsReasonAndARejectionToPublish()
+    public void Reject_Received_ReturnsTheRejectedMessageAndLeavesNoRejectionStateOnTheInboxRow()
     {
         InboxMessage message = Received();
 
-        message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Now);
+        RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Now);
 
-        Assert.Equal(InboxMessageStatus.Rejected, message.Status);
-        Assert.Equal(InboxRejectionReason.NotEligible, message.RejectionReason);
-        InboxRejection rejection = Assert.IsType<InboxRejection>(message.RecordedRejection);
-        Assert.Equal("ANN-200001", rejection.AnnuityId);
-        Assert.Equal(InboxRejectionReason.NotEligible, rejection.Reason);
+        Assert.Equal(InboxRejectionReason.NotEligible, rejected.Reason);
+        Assert.Equal("ANN-200001", rejected.AnnuityId);
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
     }
 
     [Fact]
-    public void Reject_LongDetail_IsTruncatedToTheColumnLength()
+    public void Reject_AlreadyProcessed_Throws()
     {
         InboxMessage message = Received();
+        message.MarkProcessed(Guid.NewGuid(), Now);
 
-        message.Reject(InboxRejectionReason.InvalidPayload, new string('x', 2000), null, Now);
-
-        Assert.Equal(InboxMessage.RejectionDetailMaxLength, message.RejectionDetail!.Length);
+        Assert.Throws<DomainRuleException>(() => message.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Now));
     }
 
     [Fact]
@@ -123,8 +120,13 @@ public sealed class InboxMessageTests
     {
         Assert.Equal(1, (byte)InboxMessageStatus.Received);
         Assert.Equal(2, (byte)InboxMessageStatus.Processed);
-        Assert.Equal(3, (byte)InboxMessageStatus.Rejected);
         Assert.Equal(4, (byte)InboxMessageStatus.Failed);
+    }
+
+    [Fact]
+    public void Statuses_RejectedIsNotAnInboxState()
+    {
+        Assert.DoesNotContain("Rejected", Enum.GetNames<InboxMessageStatus>());
     }
 
     private static InboxMessage Received() =>
