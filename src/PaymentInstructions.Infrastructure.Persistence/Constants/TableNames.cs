@@ -9,6 +9,7 @@ internal static class TableNames
     public const string PaymentInstructionStatus = "PaymentInstructionStatus";
     public const string InboxMessage = "InboxMessage";
     public const string InboxMessageStatus = "InboxMessageStatus";
+    public const string RejectedInboxMessage = "RejectedInboxMessage";
     public const string OutboxMessage = "OutboxMessage";
     public const string PaymentReferenceSequence = "PaymentReferenceSequence";
     public const long FirstPaymentReference = 12345;

@@ -37,6 +37,12 @@ public sealed class ArchiveFinishedMessagesHandler(
             cancellationToken);
         metrics.RecordArchived(MetricOutcomes.TableInbox, inboxRows);
 
+        int rejectedRows = await MoveInBatchesAsync(
+            (cutOff, batch, ct) => store.ArchiveRejectedBatchAsync(cutOff, batch, ct),
+            nowUtc - _options.InboxRetention,
+            cancellationToken);
+        metrics.RecordArchived(MetricOutcomes.TableRejectedInbox, rejectedRows);
+
         int outboxRows = await MoveInBatchesAsync(
             (cutOff, batch, ct) => store.ArchiveOutboxBatchAsync(cutOff, batch, ct),
             nowUtc - _options.OutboxRetention,
@@ -44,9 +50,13 @@ public sealed class ArchiveFinishedMessagesHandler(
         metrics.RecordArchived(MetricOutcomes.TableOutbox, outboxRows);
 
         metrics.SetArchiveLastSuccess(timeProvider.GetUtcNow().UtcDateTime);
-        logger.LogInformation("Archive run finished: {InboxRows} inbox rows and {OutboxRows} outbox rows moved", inboxRows, outboxRows);
+        logger.LogInformation(
+            "Archive run finished: {InboxRows} inbox, {RejectedRows} rejected and {OutboxRows} outbox rows moved",
+            inboxRows,
+            rejectedRows,
+            outboxRows);
 
-        return new ArchiveRunResult { InboxRows = inboxRows, OutboxRows = outboxRows };
+        return new ArchiveRunResult { InboxRows = inboxRows, RejectedRows = rejectedRows, OutboxRows = outboxRows };
     }
 
     private async Task<int> MoveInBatchesAsync(Func<DateTime, int, CancellationToken, Task<int>> moveBatch, DateTime olderThanUtc, CancellationToken cancellationToken)

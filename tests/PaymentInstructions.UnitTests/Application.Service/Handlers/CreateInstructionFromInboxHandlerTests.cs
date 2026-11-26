@@ -64,6 +64,41 @@ public sealed class CreateInstructionFromInboxHandlerTests
     }
 
     [Fact]
+    public async Task CreateInstructionsFromInboxAsync_Rejected_MovesTheMessageOutOfTheInboxInTheSameSave()
+    {
+        InboxMessage message = await Receive(TestData.ValidActivation() with { AnnuityId = "ANN-200001" });
+        _eligibility.Result = new EligibilityResult { Outcome = EligibilityOutcome.NotEligible, Reason = "Annuity is suspended." };
+
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(message, _inbox.Messages);
+        RejectedInboxMessage rejected = Assert.Single(_inbox.Rejected);
+        Assert.Equal(message.Id, rejected.Id);
+        Assert.Equal(InboxRejectionReason.NotEligible, rejected.Reason);
+        Assert.Equal("ANN-200001", rejected.AnnuityId);
+        Assert.Single(_unitOfWork.SavedRejections);
+        Assert.Equal(1, _unitOfWork.SaveCount);
+    }
+
+    [Fact]
+    public async Task CreateInstructionsFromInboxAsync_EventAlreadyRejected_RemovesTheRedeliveredCopyWithoutANewRejection()
+    {
+        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 99, "{}", TestData.Now);
+        original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, TestData.Now);
+        _inbox.Rejected.Add(RejectedInboxMessage.From(original));
+        InboxMessage redelivered = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 100, TestData.Json(TestData.ValidActivation()), TestData.Now);
+        _inbox.AddBypassingDuplicateChecks(redelivered);
+
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+
+        Assert.Empty(_inbox.Messages);
+        Assert.Single(_inbox.Rejected);
+        Assert.Empty(_instructions.Instructions);
+        Assert.Empty(_unitOfWork.SavedRejections);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Duplicate}"));
+    }
+
+    [Fact]
     public async Task ProcessDueAsync_UnsupportedSchemaVersion_Rejects()
     {
         InboxMessage message = await Receive(TestData.ValidActivation() with { SchemaVersion = 2 });

@@ -61,6 +61,20 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Null(saved.EventId);
     }
 
+    [Fact]
+    public async Task SaveToInboxAsync_EventWasAlreadyRejectedAndMovedOut_ReportsDuplicate()
+    {
+        string payload = TestData.Json(TestData.ValidActivation());
+        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 42, payload, TestData.Now);
+        original.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-100245", TestData.Now);
+        _inbox.Rejected.Add(RejectedInboxMessage.From(original));
+
+        StoreActivationResult result = await _handler.SaveToInboxAsync(Message(43, payload), CancellationToken.None);
+
+        Assert.Equal(StoreActivationResult.Duplicate, result);
+        Assert.Empty(_inbox.Messages);
+    }
+
     private static ConsumedMessage Message(long offset, string payload) => new()
     {
         Topic = "annuities.activated.v1",

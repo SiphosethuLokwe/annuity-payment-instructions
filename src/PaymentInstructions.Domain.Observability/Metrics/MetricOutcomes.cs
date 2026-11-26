@@ -21,5 +21,6 @@ public static class MetricOutcomes
     public const string StageReconciliation = "reconciliation";
 
     public const string TableInbox = "inbox";
+    public const string TableRejectedInbox = "rejected_inbox";
     public const string TableOutbox = "outbox";
 }

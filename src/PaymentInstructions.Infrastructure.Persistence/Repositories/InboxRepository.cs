@@ -14,6 +14,12 @@ internal sealed class InboxRepository(PaymentInstructionsDbContext db) : IInboxR
 {
     public async Task<bool> TryAddAsync(InboxMessage message, CancellationToken cancellationToken)
     {
+        // A rejected message has left the inbox, so its unique indexes no longer see it: check its table too.
+        if (await IsAlreadyRejectedAsync(message, cancellationToken))
+        {
+            return false;
+        }
+
         db.InboxMessages.Add(message);
         try
         {
@@ -51,4 +57,17 @@ internal sealed class InboxRepository(PaymentInstructionsDbContext db) : IInboxR
 
     public Task<InboxMessage?> GetAsync(long id, CancellationToken cancellationToken) =>
         db.InboxMessages.FirstOrDefaultAsync(m => m.Id == id, cancellationToken);
+
+    public Task<bool> IsAlreadyRejectedAsync(InboxMessage message, CancellationToken cancellationToken) =>
+        message.EventId is { } eventId
+            ? db.RejectedInboxMessages.AnyAsync(r => r.EventId == eventId, cancellationToken)
+            : db.RejectedInboxMessages.AnyAsync(r => r.Topic == message.Topic && r.Partition == message.Partition && r.Offset == message.Offset, cancellationToken);
+
+    public void MoveToRejected(InboxMessage message)
+    {
+        db.RejectedInboxMessages.Add(RejectedInboxMessage.From(message));
+        db.InboxMessages.Remove(message);
+    }
+
+    public void RemoveDuplicate(InboxMessage message) => db.InboxMessages.Remove(message);
 }

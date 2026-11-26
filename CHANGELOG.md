@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- A rejected activation (malformed, invalid, not eligible, already active) moves out of `InboxMessage` into a new `RejectedInboxMessage` table in the same save as its rejection event, so the inbox only holds work in progress. The new table keeps the payload and reason, blocks redeliveries by `EventId` and Kafka position, is archived nightly to `archive.RejectedInboxMessage`, and has the view `vw_RejectedInboxMessage`. The migration moves existing rejected rows.
 - Restructured the solution to the TFG project layout: Domain (Entities, Models, Interfaces, Repository, UnitOfWork, Observability), Application (Events, Handlers, Service, BackgroundJobs, Validators, Models, Constants, Helpers, Authentication, Thirdparty.PaymentApi, Thirdparty.EligibilityApi), Infrastructure (Persistence, Kafka, Observability, Vault) and Presentation.Api. Each project registers its own services. Tests are now one unit and one integration project whose folders mirror the source projects. No behaviour change.
 - Renamed handler and worker methods to say what they do, e.g. `ProcessOneAsync` → `ValidateAndCreateInstructionAsync`, `SubmitOneAsync` → `SendToPaymentServiceAsync`, `ReconcileOneAsync` → `CheckStatusWithPaymentServiceAsync`, `HandleAsync` → `SaveToInboxAsync`.
 - The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.

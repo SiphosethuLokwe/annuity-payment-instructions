@@ -11,6 +11,9 @@ internal sealed class ArchiveStore(PaymentInstructionsDbContext db) : IArchiveSt
     public Task<int> ArchiveInboxBatchAsync(DateTime olderThanUtc, int batchSize, CancellationToken cancellationToken) =>
         db.Database.ExecuteSqlRawAsync(ArchiveSql.ArchiveInboxBatch, Parameters(olderThanUtc, batchSize), cancellationToken);
 
+    public Task<int> ArchiveRejectedBatchAsync(DateTime olderThanUtc, int batchSize, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlRawAsync(ArchiveSql.ArchiveRejectedBatch, Parameters(olderThanUtc, batchSize), cancellationToken);
+
     public Task<int> ArchiveOutboxBatchAsync(DateTime olderThanUtc, int batchSize, CancellationToken cancellationToken) =>
         db.Database.ExecuteSqlRawAsync(ArchiveSql.ArchiveOutboxBatch, Parameters(olderThanUtc, batchSize), cancellationToken);
 

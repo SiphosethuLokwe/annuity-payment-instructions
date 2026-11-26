@@ -23,6 +23,8 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
 
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
 
+    public DbSet<RejectedInboxMessage> RejectedInboxMessages => Set<RejectedInboxMessage>();
+
     internal DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     internal DbSet<PaymentInstructionAudit> Audit => Set<PaymentInstructionAudit>();
@@ -35,6 +37,7 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
         List<PaymentInstruction> changedInstructions = [.. ChangeTracker.Entries<PaymentInstruction>()
             .Select(e => e.Entity)
             .Where(i => i.RecordedTransitions.Count > 0)];
+        // Includes messages being moved out of the inbox: EF still tracks them (as Deleted) until the save.
         List<InboxMessage> rejectedMessages = [.. ChangeTracker.Entries<InboxMessage>()
             .Select(e => e.Entity)
             .Where(m => m.RecordedRejection is not null)];

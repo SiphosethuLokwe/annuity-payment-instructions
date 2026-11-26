@@ -41,7 +41,7 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
             instruction.ClearRecordedTransitions();
         }
 
-        foreach (InboxMessage message in inbox.Messages.Where(m => m.RecordedRejection is not null))
+        foreach (InboxMessage message in inbox.Messages.Concat(inbox.Removed).Where(m => m.RecordedRejection is not null))
         {
             SavedRejections.Add(message.RecordedRejection!);
             message.ClearRecordedRejection();

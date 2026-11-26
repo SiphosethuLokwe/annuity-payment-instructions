@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.Infrastructure.Persistence.Repositories;
 using PaymentInstructions.IntegrationTests.Support;
@@ -52,6 +53,65 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         await repository.TryAddAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 2, "y", Builders.Now), CancellationToken.None);
 
         Assert.Equal(2, await db.InboxMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task MoveToRejected_OneSave_RowLeavesTheInboxAndTheRejectionEventIsWritten()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        InboxRepository repository = new(db);
+        InboxMessage message = Builders.Inbox(1);
+        await repository.TryAddAsync(message, CancellationToken.None);
+
+        message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now);
+        repository.MoveToRejected(message);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(0, await db.InboxMessages.CountAsync());
+        RejectedInboxMessage rejected = await db.RejectedInboxMessages.AsNoTracking().SingleAsync();
+        Assert.Equal(message.Id, rejected.Id);
+        Assert.Equal(InboxRejectionReason.NotEligible, rejected.Reason);
+        Assert.Equal("ANN-200001", rejected.AnnuityId);
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [dbo].[OutboxMessage] WHERE [Topic] LIKE '%rejections%'").SingleAsync());
+    }
+
+    [Fact]
+    public async Task TryAddAsync_EventAlreadyRejectedAndMovedOut_ReturnsFalse()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        Guid eventId = Guid.NewGuid();
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        InboxRepository repository = new(db);
+        InboxMessage original = Builders.Inbox(1, eventId);
+        await repository.TryAddAsync(original, CancellationToken.None);
+        original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
+        repository.MoveToRejected(original);
+        await db.SaveChangesAsync();
+
+        bool added = await repository.TryAddAsync(Builders.Inbox(2, eventId), CancellationToken.None);
+
+        Assert.False(added);
+        Assert.Equal(0, await db.InboxMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task IsAlreadyRejectedAsync_MalformedMessageRedeliveredAtTheSameOffset_IsRecognised()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        InboxRepository repository = new(db);
+        InboxMessage malformed = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now);
+        await repository.TryAddAsync(malformed, CancellationToken.None);
+        malformed.Reject(InboxRejectionReason.MalformedPayload, "Not JSON.", null, Builders.Now);
+        repository.MoveToRejected(malformed);
+        await db.SaveChangesAsync();
+
+        bool sameOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now), CancellationToken.None);
+        bool otherOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 8, "{broken", Builders.Now), CancellationToken.None);
+
+        Assert.True(sameOffset);
+        Assert.False(otherOffset);
     }
 
     [Fact]

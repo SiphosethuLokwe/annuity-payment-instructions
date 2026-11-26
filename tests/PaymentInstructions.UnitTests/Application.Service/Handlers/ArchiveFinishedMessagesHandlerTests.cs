@@ -43,6 +43,19 @@ public sealed class ArchiveFinishedMessagesHandlerTests
     }
 
     [Fact]
+    public async Task ArchiveFinishedMessagesAsync_RejectedMessages_AreArchivedWithTheInboxRetentionAndCounted()
+    {
+        _store.Setup(s => s.ArchiveRejectedBatchAsync(It.IsAny<DateTime>(), 100, It.IsAny<CancellationToken>())).ReturnsAsync(4);
+        ArchiveOptions options = new() { BatchSize = 100, InboxRetention = TimeSpan.FromDays(30) };
+
+        ArchiveRunResult result = await Handler(options).ArchiveFinishedMessagesAsync(CancellationToken.None);
+
+        _store.Verify(s => s.ArchiveRejectedBatchAsync(TestData.Now.AddDays(-30), 100, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(4, result.RejectedRows);
+        Assert.Equal(4, _metrics.Count($"archived:{MetricOutcomes.TableRejectedInbox}"));
+    }
+
+    [Fact]
     public async Task ArchiveAsync_InboxRetentionNotLongerThanTheTopicRetention_RefusesToRun()
     {
         ArchiveOptions options = new() { InboxRetention = TimeSpan.FromDays(7), ActivationTopicRetention = TimeSpan.FromDays(7) };

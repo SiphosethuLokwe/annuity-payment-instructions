@@ -36,6 +36,29 @@ public sealed class ArchiveStoreTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task ArchiveRejectedBatchAsync_MovesRejectedMessagesOlderThanTheCutOffOnly()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        InboxRepository inbox = new(db);
+        InboxMessage old = Builders.Inbox(1);
+        InboxMessage recent = Builders.Inbox(2);
+        await inbox.TryAddAsync(old, CancellationToken.None);
+        await inbox.TryAddAsync(recent, CancellationToken.None);
+        old.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
+        recent.Reject(InboxRejectionReason.InvalidPayload, "bad", null, CutOff.AddHours(1));
+        inbox.MoveToRejected(old);
+        inbox.MoveToRejected(recent);
+        await db.SaveChangesAsync();
+
+        int moved = await new ArchiveStore(db).ArchiveRejectedBatchAsync(CutOff, 100, CancellationToken.None);
+
+        Assert.Equal(1, moved);
+        Assert.Equal([recent.Id], await db.RejectedInboxMessages.AsNoTracking().Select(m => m.Id).ToListAsync());
+        Assert.Equal([old.Id], await db.Database.SqlQueryRaw<long>("SELECT [Id] AS [Value] FROM [archive].[RejectedInboxMessage]").ToListAsync());
+    }
+
+    [Fact]
     public async Task ArchiveInboxBatchAsync_RowsNewerThanTheCutOff_StayHot()
     {
         string connectionString = await sql.CreateDatabaseAsync();

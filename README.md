@@ -34,7 +34,7 @@ Every image comes from MCR, Quay, GHCR or AWS ECR Public, so no Docker Hub login
 
 The service itself is not published to the host. HTTP goes through the gateway, and work arrives through Kafka.
 
-In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit` and `vw_InboxMessage`. They show status names instead of numbers.
+In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `vw_InboxMessage` and `vw_RejectedInboxMessage`. They show status names instead of numbers. A rejected activation leaves the inbox straight away and is kept, with its payload and reason, in `RejectedInboxMessage`.
 
 ## Debugging in Visual Studio
 
@@ -86,8 +86,8 @@ scripts/show-data.sh                              # Unknown → Pending → Subm
 ```bash
 scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111
 scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111   # same eventId: ignored
-scripts/publish-raw.sh '{not json'                                                   # kept, Rejected: MalformedPayload
-scripts/publish-activation.sh ANN-200001                                             # suspended: Rejected: NotEligible
+scripts/publish-raw.sh '{not json'                                                   # kept in RejectedInboxMessage: MalformedPayload
+scripts/publish-activation.sh ANN-200001                                             # suspended: RejectedInboxMessage, NotEligible
 ```
 
 **5. Endless retries are impossible.**

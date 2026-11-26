@@ -105,6 +105,163 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                     b.ToTable("InboxMessage", "dbo");
                 });
 
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.Lookups.InboxMessageStatusLookup", b =>
+                {
+                    b.Property<byte>("Id")
+                        .HasColumnType("tinyint");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InboxMessageStatus");
+
+                    b.HasIndex("Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_InboxMessageStatus_Name");
+
+                    b.ToTable("InboxMessageStatus", "dbo");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = (byte)1,
+                            Name = "Received"
+                        },
+                        new
+                        {
+                            Id = (byte)2,
+                            Name = "Processed"
+                        },
+                        new
+                        {
+                            Id = (byte)3,
+                            Name = "Rejected"
+                        },
+                        new
+                        {
+                            Id = (byte)4,
+                            Name = "Failed"
+                        });
+                });
+
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.Lookups.PaymentInstructionStatusLookup", b =>
+                {
+                    b.Property<byte>("Id")
+                        .HasColumnType("tinyint");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)");
+
+                    b.HasKey("Id")
+                        .HasName("PK_PaymentInstructionStatus");
+
+                    b.HasIndex("Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PaymentInstructionStatus_Name");
+
+                    b.ToTable("PaymentInstructionStatus", "dbo");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = (byte)1,
+                            Name = "Pending"
+                        },
+                        new
+                        {
+                            Id = (byte)2,
+                            Name = "Submitting"
+                        },
+                        new
+                        {
+                            Id = (byte)3,
+                            Name = "Unknown"
+                        },
+                        new
+                        {
+                            Id = (byte)4,
+                            Name = "Succeeded"
+                        },
+                        new
+                        {
+                            Id = (byte)5,
+                            Name = "Failed"
+                        },
+                        new
+                        {
+                            Id = (byte)6,
+                            Name = "ManualReview"
+                        },
+                        new
+                        {
+                            Id = (byte)7,
+                            Name = "Cancelled"
+                        });
+                });
+
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.OutboxMessage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2(7)");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("MessageKey")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("PublishAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("PublishedAtUtc")
+                        .HasColumnType("datetime2(7)");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasColumnType("varchar(200)");
+
+                    b.HasKey("Id")
+                        .HasName("PK_OutboxMessage");
+
+                    b.HasIndex("EventId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_OutboxMessage_EventId");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("IX_OutboxMessage_Unpublished")
+                        .HasFilter("[PublishedAtUtc] IS NULL");
+
+                    b.HasIndex("PublishedAtUtc")
+                        .HasDatabaseName("IX_OutboxMessage_Archivable")
+                        .HasFilter("[PublishedAtUtc] IS NOT NULL");
+
+                    b.ToTable("OutboxMessage", "dbo", t =>
+                        {
+                            t.HasCheckConstraint("CK_OutboxMessage_PayloadIsJson", "ISJSON([Payload]) = 1");
+                        });
+                });
+
             modelBuilder.Entity("PaymentInstructions.Domain.Entities.PaymentInstruction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -205,107 +362,6 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                     b.ToTable("PaymentInstruction", "dbo");
                 });
 
-            modelBuilder.Entity("PaymentInstructions.Domain.Entities.Lookups.InboxMessageStatusLookup", b =>
-                {
-                    b.Property<byte>("Id")
-                        .HasColumnType("tinyint");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasColumnType("varchar(20)");
-
-                    b.HasKey("Id")
-                        .HasName("PK_InboxMessageStatus");
-
-                    b.HasIndex("Name")
-                        .IsUnique()
-                        .HasDatabaseName("UX_InboxMessageStatus_Name");
-
-                    b.ToTable("InboxMessageStatus", "dbo");
-
-                    b.HasData(
-                        new
-                        {
-                            Id = (byte)1,
-                            Name = "Received"
-                        },
-                        new
-                        {
-                            Id = (byte)2,
-                            Name = "Processed"
-                        },
-                        new
-                        {
-                            Id = (byte)3,
-                            Name = "Rejected"
-                        },
-                        new
-                        {
-                            Id = (byte)4,
-                            Name = "Failed"
-                        });
-                });
-
-            modelBuilder.Entity("PaymentInstructions.Domain.Entities.OutboxMessage", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("datetime2(7)");
-
-                    b.Property<Guid>("EventId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("EventType")
-                        .IsRequired()
-                        .HasColumnType("varchar(100)");
-
-                    b.Property<string>("LastError")
-                        .HasColumnType("nvarchar(500)");
-
-                    b.Property<string>("MessageKey")
-                        .IsRequired()
-                        .HasColumnType("varchar(100)");
-
-                    b.Property<string>("Payload")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<int>("PublishAttempts")
-                        .HasColumnType("int");
-
-                    b.Property<DateTime?>("PublishedAtUtc")
-                        .HasColumnType("datetime2(7)");
-
-                    b.Property<string>("Topic")
-                        .IsRequired()
-                        .HasColumnType("varchar(200)");
-
-                    b.HasKey("Id")
-                        .HasName("PK_OutboxMessage");
-
-                    b.HasIndex("EventId")
-                        .IsUnique()
-                        .HasDatabaseName("UX_OutboxMessage_EventId");
-
-                    b.HasIndex("Id")
-                        .HasDatabaseName("IX_OutboxMessage_Unpublished")
-                        .HasFilter("[PublishedAtUtc] IS NULL");
-
-                    b.HasIndex("PublishedAtUtc")
-                        .HasDatabaseName("IX_OutboxMessage_Archivable")
-                        .HasFilter("[PublishedAtUtc] IS NOT NULL");
-
-                    b.ToTable("OutboxMessage", "dbo", t =>
-                        {
-                            t.HasCheckConstraint("CK_OutboxMessage_PayloadIsJson", "ISJSON([Payload]) = 1");
-                        });
-                });
-
             modelBuilder.Entity("PaymentInstructions.Domain.Entities.PaymentInstructionAudit", b =>
                 {
                     b.Property<long>("Id")
@@ -354,60 +410,66 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                     b.ToTable("PaymentInstructionAudit", "dbo");
                 });
 
-            modelBuilder.Entity("PaymentInstructions.Domain.Entities.Lookups.PaymentInstructionStatusLookup", b =>
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.RejectedInboxMessage", b =>
                 {
-                    b.Property<byte>("Id")
-                        .HasColumnType("tinyint");
+                    b.Property<long>("Id")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("Name")
+                    b.Property<string>("AnnuityId")
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("Detail")
                         .IsRequired()
-                        .HasColumnType("varchar(20)");
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("RejectionDetail");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Offset")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Partition")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("ProcessingAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("RejectionReasonCode");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("datetime2(7)");
+
+                    b.Property<DateTime>("RejectedAtUtc")
+                        .HasColumnType("datetime2(7)");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasColumnType("varchar(200)");
 
                     b.HasKey("Id")
-                        .HasName("PK_PaymentInstructionStatus");
+                        .HasName("PK_RejectedInboxMessage");
 
-                    b.HasIndex("Name")
+                    b.HasIndex("EventId")
                         .IsUnique()
-                        .HasDatabaseName("UX_PaymentInstructionStatus_Name");
+                        .HasDatabaseName("UX_RejectedInboxMessage_EventId")
+                        .HasFilter("[EventId] IS NOT NULL");
 
-                    b.ToTable("PaymentInstructionStatus", "dbo");
+                    b.HasIndex("RejectedAtUtc")
+                        .HasDatabaseName("IX_RejectedInboxMessage_RejectedAtUtc");
 
-                    b.HasData(
-                        new
-                        {
-                            Id = (byte)1,
-                            Name = "Pending"
-                        },
-                        new
-                        {
-                            Id = (byte)2,
-                            Name = "Submitting"
-                        },
-                        new
-                        {
-                            Id = (byte)3,
-                            Name = "Unknown"
-                        },
-                        new
-                        {
-                            Id = (byte)4,
-                            Name = "Succeeded"
-                        },
-                        new
-                        {
-                            Id = (byte)5,
-                            Name = "Failed"
-                        },
-                        new
-                        {
-                            Id = (byte)6,
-                            Name = "ManualReview"
-                        },
-                        new
-                        {
-                            Id = (byte)7,
-                            Name = "Cancelled"
-                        });
+                    b.HasIndex("Topic", "Partition", "Offset")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RejectedInboxMessage_Topic_Partition_Offset");
+
+                    b.ToTable("RejectedInboxMessage", "dbo");
                 });
 
             modelBuilder.Entity("PaymentInstructions.Domain.Entities.InboxMessage", b =>

@@ -1,13 +1,17 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PaymentInstructions.Application.Events.Models;
 using PaymentInstructions.Application.Handlers.Kafka.Consumers;
 using PaymentInstructions.Application.Handlers.Models;
 using PaymentInstructions.Application.Service.Handlers;
+using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Models.Queries;
 using PaymentInstructions.Domain.Repository;
+using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.EndToEnd;
@@ -49,7 +53,7 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal("P-12345", payment.GetProperty("reference").GetString());
         Assert.Equal(1, payment.GetProperty("executions").GetInt32());
         Assert.Equal(1, payment.GetProperty("requestsReceived").GetInt32());
-        Assert.Equal([1, 2, 3, 4], host.Publisher.Published.Select(e => JsonDocument.Parse(e.Payload).RootElement.GetProperty("statusVersion").GetInt32()));
+        Assert.Equal([1, 2, 3, 4], host.Publisher.Published.Select(e => JsonElement.Parse(e.Payload).GetProperty("statusVersion").GetInt32()));
     }
 
     [Fact]
@@ -135,6 +139,13 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         OutboxEnvelope rejection = Assert.Single(host.Publisher.Published);
         Assert.Equal("annuities.payment-instruction-rejections.v1", rejection.Topic);
         Assert.Contains("NotEligible", rejection.Payload, StringComparison.Ordinal);
+
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        PaymentInstructionsDbContext db = scope.ServiceProvider.GetRequiredService<PaymentInstructionsDbContext>();
+        Assert.Equal(0, await db.InboxMessages.CountAsync());
+        RejectedInboxMessage rejected = await db.RejectedInboxMessages.SingleAsync();
+        Assert.Equal(InboxRejectionReason.NotEligible, rejected.Reason);
+        Assert.Equal("ANN-200001", rejected.AnnuityId);
     }
 
     private static string Activation(string annuityId = "ANN-100245") => JsonSerializer.Serialize(new

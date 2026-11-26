@@ -25,7 +25,7 @@ flowchart TD
     dup["Ignore it. Nothing new is created"]
     s2b["Save the full message in the INBOX (Received),<br/>then tell Kafka it's done"]
     s3{"3. Instruction creator: message valid?<br/>Annuity eligible? No active instruction already?"}
-    rej["Inbox row Rejected + reason.<br/>Rejection event goes to the outbox"]
+    rej["Row moves from the inbox to RejectedInboxMessage + reason.<br/>Rejection event goes to the outbox"]
     s4["4. ONE transaction: instruction P-12345 = Pending,<br/>audit row, outbox event, inbox row Processed"]
     s5["5. Submission worker locks the row,<br/>marks it Submitting, gets its own token"]
     s6{"6. POST to Payment Service<br/>with Idempotency-Key P-12345. Result?"}
@@ -81,7 +81,7 @@ flowchart TD
   - **valid?** Every field present and well-formed; amount positive with at most 2 decimals; frequency known; payment day 1–28.
   - **eligible?** The annuity domain says `ANN-100245` is active and payable.
   - **not already set up?** The annuity has no other active instruction.
-  If any check fails, the inbox row becomes `Rejected` with the reason, and a rejection event goes to the outbox so the activation side finds out. If the eligibility check can't be reached, the row stays `Received` and is retried later, up to a limit.
+  If any check fails, the message is rejected: in one save it moves out of the inbox into `RejectedInboxMessage` (original payload + reason), and a rejection event goes to the outbox so the activation side finds out. The inbox therefore only holds work in progress and recently processed rows. If the eligibility check can't be reached, the row stays `Received` and is retried later, up to a limit.
 - *Why:* never set up payments from bad data, for a suspended or unknown annuity, or twice for the same annuity.
 
 **4. Everything is saved in one transaction, before anything is sent anywhere.**
@@ -287,7 +287,7 @@ Published by the activation system. Message key = `annuityId`, so all events for
 - `paymentFrequency` is one of `MONTHLY`, `QUARTERLY`, `ANNUALLY`.
 - `paymentDay` is 1 to 28, so the day exists in every month (assumption A4).
 
-A message that isn't valid JSON at all is still saved in the inbox, marked `Rejected` with reason `MalformedPayload`. The inbox is then also our dead-letter store: nothing is thrown away, and everything is visible.
+A message that isn't valid JSON at all is still saved in the inbox first, then rejected with reason `MalformedPayload` and moved to `RejectedInboxMessage`. That table is our dead-letter store (like TFG's dead-letter and unmatched payment tables): nothing is thrown away, everything is visible in one place, and the inbox stays lean. Its `EventId` and (topic, partition, offset) are unique too, so a redelivery of a rejected message is still recognised as a duplicate.
 
 ### 4.2 Outgoing events
 
@@ -317,6 +317,7 @@ There's no `POST`: instructions are only created from activation events, so ther
 erDiagram
     PaymentInstructionStatus ||--o{ PaymentInstruction : "StatusId"
     InboxMessageStatus ||--o{ InboxMessage : "StatusId"
+    InboxMessage ||--o| RejectedInboxMessage : "moved here when rejected"
     PaymentInstruction ||--o{ PaymentInstructionAudit : "has history"
 
     InboxMessageStatus {
@@ -340,6 +341,16 @@ erDiagram
         datetime2 NextAttemptAtUtc
         datetime2 ReceivedAtUtc
         datetime2 ProcessedAtUtc
+    }
+    RejectedInboxMessage {
+        bigint Id PK "the id it had in the inbox"
+        uniqueidentifier EventId UK
+        bigint Offset "UX on Topic, Partition, Offset"
+        nvarchar Payload "the full message, untouched"
+        varchar AnnuityId
+        varchar RejectionReasonCode
+        nvarchar RejectionDetail
+        datetime2 RejectedAtUtc
     }
     PaymentInstruction {
         uniqueidentifier Id PK
@@ -397,7 +408,7 @@ Every status is stored as a `TINYINT` with a foreign key to a small lookup table
 - **Only valid values:** the foreign key refuses anything that isn't in the lookup table.
 - **No join in the hot path:** the workers filter on the number (`WHERE StatusId = 1`). The join to the 7-row table only happens when a person reads the data.
 - **The code and the database can't drift:** the C# enums have explicit values (`Pending = 1, Submitting = 2, Unknown = 3, Succeeded = 4, Failed = 5, ManualReview = 6, Cancelled = 7`). The migration seeds the same numbers, and a test fails if they ever differ.
-- **Readable in SSMS:** the views `vw_PaymentInstruction` and `vw_InboxMessage` join the names in, so `SELECT … FROM vw_PaymentInstruction` shows `Unknown`, not `3`.
+- **Readable in SSMS:** the views `vw_PaymentInstruction`, `vw_InboxMessage` and `vw_RejectedInboxMessage` join the names in, so `SELECT … FROM vw_PaymentInstruction` shows `Unknown`, not `3`.
 
 There's no separate status-history table: the audit table already records every change.
 
@@ -453,7 +464,7 @@ stateDiagram-v2
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
 - `Succeeded` and `Failed` are final. `ManualReview` waits for a person.
 
-The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created), `Rejected` (invalid, not eligible, already active, malformed), or `Failed` (eligibility couldn't be reached after the attempt limit; alert).
+The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created), `Rejected` (invalid, not eligible, already active, malformed; the row moves to `RejectedInboxMessage` in the same save), or `Failed` (eligibility couldn't be reached after the attempt limit; alert).
 
 ---
 
@@ -566,7 +577,7 @@ Don't publish directly. Write a row into the `OutboxMessage` table **in the same
 | Submission worker claims it | `Pending` → `Submitting` | "P-12345 is Submitting" |
 | The call times out | `Submitting` → `Unknown` | "P-12345 is Unknown" |
 | Reconciliation finds it was paid | `Unknown` → `Succeeded` | "P-12345 is Succeeded" |
-| (Instead of an instruction) the activation is invalid | inbox → `Rejected` | "ANN-100245 rejected: reason" (rejections topic) |
+| (Instead of an instruction) the activation is invalid | inbox → `RejectedInboxMessage` | "ANN-100245 rejected: reason" (rejections topic) |
 
 ### 9.4 What a row holds
 The columns are in section 5. The payload is **only the status message**, not the annuity request (that stays in the inbox):
@@ -637,8 +648,8 @@ The inbox and outbox get a new row for every activation and every status change,
 
 ### 10.2 How the archive job works
 - Runs off-peak (02:00 by default; configurable).
-- **Only finished rows move:** outbox rows with `PublishedAtUtc` set; inbox rows that are `Processed` or `Rejected`. **Unfinished rows (`Received`, `Failed`, unpublished) are never touched**, so nothing that still needs work can be archived by mistake.
-- **Moved, not deleted:** rows go to `archive.InboxMessage` and `archive.OutboxMessage` (same columns, no foreign keys), kept for audit and investigation.
+- **Only finished rows move:** outbox rows with `PublishedAtUtc` set; `Processed` inbox rows; rejected messages from `RejectedInboxMessage` (inbox retention, so a redelivery is still recognised for longer than Kafka keeps the message). **Unfinished rows (`Received`, `Failed`, unpublished) are never touched**, so nothing that still needs work can be archived by mistake.
+- **Moved, not deleted:** rows go to `archive.InboxMessage`, `archive.RejectedInboxMessage` and `archive.OutboxMessage` (same columns, no foreign keys), kept for audit and investigation.
 - **Small batches:** each batch is a single statement, `DELETE TOP (4000) … OUTPUT DELETED.* INTO archive.OutboxMessage`. A row can't end up in both tables or in neither, and batches below 5,000 rows avoid SQL Server escalating to a table lock, so the workers keep running.
 - Retention periods and batch size come from configuration.
 
@@ -822,7 +833,7 @@ flowchart TB
 - **Only the gateway is published for API calls.** The service sits on the internal network. `scripts/get-token.sh` fetches a read token; `scripts/status.sh` calls the API through the gateway.
 - The mock's admin endpoint `POST /admin/behaviour` sets the next responses (`success`, `fail`, `unavailable`, `slow`, `process-then-timeout`), which drives the live demo.
 - `docker compose --profile observability up` adds Prometheus, Jaeger and Grafana.
-- **Seeing the data in SSMS:** connect to `localhost,14333` with the login in `.env`. Port 14333 avoids clashing with a locally installed SQL Server on 1433. Use the views `vw_PaymentInstruction` and `vw_InboxMessage` to see status names.
+- **Seeing the data in SSMS:** connect to `localhost,14333` with the login in `.env`. Port 14333 avoids clashing with a locally installed SQL Server on 1433. Use the views `vw_PaymentInstruction`, `vw_InboxMessage` and `vw_RejectedInboxMessage` to see status names and rejections.
 - Memory: SQL Server (~2 GB), Kafka (~1 GB) and Keycloak (~0.7 GB) are the heavy parts; the observability profile is optional for that reason.
 
 ---

@@ -77,6 +77,12 @@ public sealed class CreateInstructionFromInboxHandler(
             return false;
         }
 
+        if (await inbox.IsAlreadyRejectedAsync(message, cancellationToken))
+        {
+            await RemoveDuplicateAsync(message, cancellationToken);
+            return true;
+        }
+
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         AnnuityActivatedV1? activation = ActivationJson.TryDeserialize(message.Payload);
 
@@ -183,6 +189,9 @@ public sealed class CreateInstructionFromInboxHandler(
         CancellationToken cancellationToken)
     {
         message.Reject(reason, detail, annuityId, nowUtc);
+
+        // One save: the row leaves the inbox for RejectedInboxMessage, and the rejection event goes to the outbox.
+        inbox.MoveToRejected(message);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         metrics.RecordInboxProcessed(MetricOutcomes.Rejected);
@@ -209,6 +218,16 @@ public sealed class CreateInstructionFromInboxHandler(
 
         metrics.RecordInboxProcessed(MetricOutcomes.Retry);
         logger.LogWarning(ex, "Eligibility unavailable for inbox message {InboxMessageId}; retry {Attempt} at {NextAttemptAtUtc}", message.Id, message.ProcessingAttempts, nextAttemptAtUtc);
+    }
+
+    /// <summary>A redelivery that reached the inbox while the original was being rejected; the original already produced the rejection.</summary>
+    private async Task RemoveDuplicateAsync(InboxMessage message, CancellationToken cancellationToken)
+    {
+        inbox.RemoveDuplicate(message);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        metrics.RecordInboxProcessed(MetricOutcomes.Duplicate);
+        logger.LogInformation("Removed inbox message {InboxMessageId}: event {EventId} was already rejected", message.Id, message.EventId);
     }
 
     private static string? BoundedAnnuityId(string? annuityId) =>
