@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Architecture design (version 2): Kafka in with an inbox, outbox for status events, archiving, status lookup tables, security with Keycloak, Vault and a gateway.
+- Domain model: the payment instruction state machine with attempt limits and a submission lease, and the inbox message lifecycle.
+- Application layer: activation contract and validation; handlers for storing activations, creating instructions, submitting, reconciling, publishing the outbox and archiving; capped exponential backoff with jitter.
+- SQL Server persistence: EF Core migrations, status lookup tables, filtered unique and work-queue indexes, `UPDLOCK, READPAST` claims, a row version, audit and outbox rows written in the same save, an archive schema and SSMS views.
+- Payment Service client: classifies every outcome (a timeout is Unknown) and uses a resilience pipeline with no POST retries; OAuth2 client-credentials token client.
+- Vault `VAULT:path:key` configuration resolution; Kafka producer and consumer (offset stored only after the inbox save); Prometheus metrics; health checks; OpenTelemetry tracing.
+- Status API (`GET`) secured with JWT and scope checks; YARP gateway; mock Payment Service with fault injection.
+- Docker Compose: SQL Server, Vault (per-application tokens), Keycloak realm, Kafka with SASL and ACLs, Kafka UI, migrator, and an optional observability profile.
+- Prometheus alert rules with `promtool` tests; demo scripts.

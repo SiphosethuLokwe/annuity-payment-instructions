@@ -1,0 +1,100 @@
+using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using PaymentInstructions.Application.Abstractions;
+using PaymentInstructions.Application.Options;
+using PaymentInstructions.Domain.Inbox;
+using PaymentInstructions.Domain.PaymentInstructions;
+using PaymentInstructions.Infrastructure.Persistence.Entities;
+
+namespace PaymentInstructions.Infrastructure.Persistence;
+
+/// <summary>
+/// Every save turns recorded status transitions into audit rows and outbox events, and recorded inbox
+/// rejections into outbox events, inside the same SaveChanges (one database transaction). A status change
+/// can therefore never be saved without its audit row and its event, or the other way round.
+/// </summary>
+public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstructionsDbContext> options, IOptions<KafkaTopicOptions> topics)
+    : DbContext(options)
+{
+    private readonly KafkaTopicOptions _topics = topics.Value;
+
+    public DbSet<PaymentInstruction> PaymentInstructions => Set<PaymentInstruction>();
+
+    public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+
+    internal DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    internal DbSet<PaymentInstructionAudit> Audit => Set<PaymentInstructionAudit>();
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess) =>
+        throw new NotSupportedException("Use SaveChangesAsync.");
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        List<PaymentInstruction> changedInstructions = [.. ChangeTracker.Entries<PaymentInstruction>()
+            .Select(e => e.Entity)
+            .Where(i => i.RecordedTransitions.Count > 0)];
+        List<InboxMessage> rejectedMessages = [.. ChangeTracker.Entries<InboxMessage>()
+            .Select(e => e.Entity)
+            .Where(m => m.RecordedRejection is not null)];
+
+        AddAuditAndOutboxRows(changedInstructions, rejectedMessages);
+
+        int written;
+        try
+        {
+            written = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            throw new ConcurrencyConflictException("The row was changed by another worker (row version mismatch).", ex);
+        }
+        catch (DbUpdateException ex) when (SqlErrors.IsUniqueViolation(ex))
+        {
+            throw new ConcurrencyConflictException("A unique index refused the change.", ex);
+        }
+
+        changedInstructions.ForEach(i => i.ClearRecordedTransitions());
+        rejectedMessages.ForEach(m => m.ClearRecordedRejection());
+        return written;
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasDefaultSchema(TableNames.DefaultSchema);
+        modelBuilder.HasSequence<long>(TableNames.PaymentReferenceSequence)
+            .StartsAt(TableNames.FirstPaymentReference)
+            .IncrementsBy(1);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(PaymentInstructionsDbContext).Assembly);
+    }
+
+    private void AddAuditAndOutboxRows(List<PaymentInstruction> changedInstructions, List<InboxMessage> rejectedMessages)
+    {
+        string? traceId = Activity.Current?.TraceId.ToHexString();
+
+        foreach (PaymentInstruction instruction in changedInstructions)
+        {
+            foreach (StatusTransition transition in instruction.RecordedTransitions)
+            {
+                Audit.Add(new PaymentInstructionAudit
+                {
+                    PaymentInstructionId = instruction.Id,
+                    FromStatus = transition.From,
+                    ToStatus = transition.To,
+                    StatusVersion = transition.StatusVersion,
+                    Reason = transition.Reason.Length > 300 ? transition.Reason[..300] : transition.Reason,
+                    Actor = transition.Actor,
+                    TraceId = traceId,
+                    OccurredAtUtc = transition.OccurredAtUtc,
+                });
+                OutboxMessages.Add(OutboxMessageFactory.StatusChanged(instruction, transition, _topics));
+            }
+        }
+
+        foreach (InboxMessage message in rejectedMessages)
+        {
+            OutboxMessages.Add(OutboxMessageFactory.Rejected(message.RecordedRejection!, _topics));
+        }
+    }
+}

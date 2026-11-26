@@ -1,0 +1,53 @@
+root = true
+
+[*]
+indent_style = space
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+indent_size = 4
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_style_var_for_built_in_types = false:suggestion
+dotnet_style_qualification_for_field = false:warning
+dotnet_sort_system_directives_first = true
+# Tests use Method_Condition_Result names
+dotnet_diagnostic.CA1707.severity = none
+# Async suffix and ConfigureAwait are not required in an ASP.NET Core app
+dotnet_diagnostic.CA2007.severity = none
+# Logging: structured templates are inline by design
+dotnet_diagnostic.CA1848.severity = suggestion
+dotnet_diagnostic.CA1873.severity = suggestion
+# Internal types instantiated by DI
+dotnet_diagnostic.CA1812.severity = none
+# Localisation is out of scope
+dotnet_diagnostic.CA1303.severity = none
+dotnet_diagnostic.CA1305.severity = suggestion
+dotnet_diagnostic.CA1307.severity = suggestion
+dotnet_diagnostic.CA1309.severity = suggestion
+dotnet_diagnostic.CA1310.severity = suggestion
+dotnet_diagnostic.CA1311.severity = suggestion
+# Enums stored as tinyint deliberately
+dotnet_diagnostic.CA1028.severity = none
+# Domain exception constructors are deliberate
+dotnet_diagnostic.CA1032.severity = none
+# Workers catch, log, count and continue on purpose
+dotnet_diagnostic.CA1031.severity = none
+dotnet_diagnostic.CA1062.severity = suggestion
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.CA2000.severity = suggestion
+dotnet_diagnostic.CA1822.severity = suggestion
+dotnet_diagnostic.CA1716.severity = suggestion
+dotnet_diagnostic.CA1724.severity = suggestion
+dotnet_diagnostic.CA1819.severity = suggestion
+dotnet_diagnostic.CA1002.severity = suggestion
+dotnet_diagnostic.CA2227.severity = suggestion
+dotnet_diagnostic.CA1056.severity = suggestion
+dotnet_diagnostic.CA1054.severity = suggestion
+dotnet_diagnostic.CA5394.severity = suggestion
+dotnet_diagnostic.CA1861.severity = suggestion
+dotnet_diagnostic.IDE0005.severity = suggestion
+
+[**/Migrations/*.cs]
+generated_code = true
+dotnet_analyzer_diagnostic.severity = none

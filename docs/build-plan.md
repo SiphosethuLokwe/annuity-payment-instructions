@@ -10,6 +10,13 @@
 **Done when:** `docker compose up` runs the whole solution; a published activation becomes a `Succeeded` instruction visible in SSMS and in Kafka UI; the P-12345 timeout scenario is demonstrated by an automated test and live through the mock's fault modes; every test passes.
 **Out of scope:** the `ManualReview` operator UI, real eligibility integration, yearly audit archiving, partitioning (all documented as next steps).
 
+## Status (2026-11-26, morning)
+All phases 0–7 are built. 282 tests pass. The full stack was run with `docker compose up`, and these were checked live: the normal flow, the P-12345 timeout, timed out and never received, a duplicate event, a malformed message, a suspended annuity, the gateway's 401/200, and a Kafka ACL denial. Changes from the plan:
+- **Kafka SASL + ACLs worked** (Strimzi Kafka 4.3 image, KRaft), so the fallback wasn't needed.
+- **Vault gives each application its own token** with a read-only policy for its path (more than the plan asked for).
+- **Docker Hub isn't used:** this machine's Docker Hub login token has expired, so every image comes from MCR, Quay, GHCR or ECR. Testcontainers needs `TESTCONTAINERS_RYUK_DISABLED=true` here for the same reason.
+- **Some tests were written alongside the code rather than strictly before it** (infrastructure and host).
+
 ## Solution layout
 ```
 src/
