@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
 
 ### Added
+- `docker-compose.debug.yml` points the gateway at the service running in Visual Studio, and `docs/manual-test-scenarios.md` gives one Kafka UI message per scenario with what to expect and where to look.
 - Visual Studio launch profiles (`Debug against docker compose`) for the API and the Migrator, and Vault keys with `localhost` connection strings, so the service can be debugged against the compose infrastructure.
 - Architecture design (version 2): Kafka in with an inbox, outbox for status events, archiving, status lookup tables, security with Keycloak, Vault and a gateway.
 - Domain model: the payment instruction state machine with attempt limits and a submission lease, and the inbox message lifecycle.

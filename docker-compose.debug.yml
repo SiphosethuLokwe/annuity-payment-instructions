@@ -1,0 +1,13 @@
+# Debugging in Visual Studio: the gateway forwards to the service running on your machine
+# (launch profile "Debug against docker compose", http://localhost:5080) instead of the container.
+#
+#   docker compose stop payment-instructions
+#   docker compose -f docker-compose.yml -f docker-compose.debug.yml up -d --no-deps gateway
+#
+# Back to normal: docker compose up -d payment-instructions gateway
+services:
+  gateway:
+    environment:
+      ReverseProxy__Clusters__payment-instructions__Destinations__primary__Address: http://host.docker.internal:5080
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
