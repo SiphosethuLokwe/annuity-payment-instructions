@@ -758,7 +758,7 @@ At startup the service resolves configuration values of the form `VAULT:<path>:<
 | Need | Choice | Why | Spring Boot equivalent |
 |---|---|---|---|
 | Language / framework | **.NET 10, ASP.NET Core** | The stack I build and support in production, so I can defend every line | Java 21, Spring Boot 3 |
-| Architecture | Clean Architecture: Domain, Application, Infrastructure, Host | Business rules testable without infrastructure | Hexagonal / ports and adapters |
+| Architecture | Clean Architecture in the TFG project layout: Domain.* , Application.*, Infrastructure.*, Presentation.Api, one job per project | Business rules testable without infrastructure; each thing is easy to find | Hexagonal / ports and adapters |
 | Database | **SQL Server 2022** (container) | ACID, filtered indexes, `UPDLOCK/READPAST` work queues, `OUTPUT INTO` archiving; I can inspect the data in SSMS | Same, or PostgreSQL |
 | Data access | EF Core 10 | Mapped entities, row-version concurrency | Spring Data JPA |
 | Migrations | EF Core migrations, run by a one-off container | Versioned with the code, reversible | Flyway / Liquibase |

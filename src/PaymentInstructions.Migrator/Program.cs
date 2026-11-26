@@ -4,9 +4,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using PaymentInstructions.Application.Options;
-using PaymentInstructions.Infrastructure.Persistence;
-using PaymentInstructions.Infrastructure.Secrets;
+using PaymentInstructions.Application.Models.Configuration;
+using PaymentInstructions.Infrastructure.Persistence.Context;
+using PaymentInstructions.Infrastructure.Vault.Extensions;
 using PaymentInstructions.Migrator;
 
 // One-off job: apply EF Core migrations with the migration login, then make sure the application's

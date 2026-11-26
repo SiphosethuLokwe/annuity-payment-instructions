@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- Restructured the solution to the TFG project layout: Domain (Entities, Models, Interfaces, Repository, UnitOfWork, Observability), Application (Events, Handlers, Service, BackgroundJobs, Validators, Models, Constants, Helpers, Authentication, Thirdparty.PaymentApi, Thirdparty.EligibilityApi), Infrastructure (Persistence, Kafka, Observability, Vault) and Presentation.Api. Each project registers its own services. Tests are now one unit and one integration project whose folders mirror the source projects. No behaviour change.
+
 ### Added
 - Architecture design (version 2): Kafka in with an inbox, outbox for status events, archiving, status lookup tables, security with Keycloak, Vault and a gateway.
 - Domain model: the payment instruction state machine with attempt limits and a submission lease, and the inbox message lifecycle.

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Application.Models\PaymentInstructions.Application.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Interfaces\PaymentInstructions.Domain.Interfaces.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+  </ItemGroup>
+</Project>

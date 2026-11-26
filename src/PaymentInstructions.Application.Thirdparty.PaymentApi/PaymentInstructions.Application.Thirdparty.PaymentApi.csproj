@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Application.Authentication\PaymentInstructions.Application.Authentication.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Models\PaymentInstructions.Application.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Interfaces\PaymentInstructions.Domain.Interfaces.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Observability\PaymentInstructions.Domain.Observability.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+  </ItemGroup>
+</Project>

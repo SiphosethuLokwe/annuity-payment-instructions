@@ -10,4 +10,10 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
+  <!-- Every PaymentInstructions.* source project lets the two test projects (and Moq) see its internals. -->
+  <ItemGroup Condition="$(MSBuildProjectName.StartsWith('PaymentInstructions.')) And !$(MSBuildProjectName.EndsWith('Tests'))">
+    <InternalsVisibleTo Include="PaymentInstructions.UnitTests" />
+    <InternalsVisibleTo Include="PaymentInstructions.IntegrationTests" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+  </ItemGroup>
 </Project>

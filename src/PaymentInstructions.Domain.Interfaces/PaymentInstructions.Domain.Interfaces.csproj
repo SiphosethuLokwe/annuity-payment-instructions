@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Domain.Entities\PaymentInstructions.Domain.Entities.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />
+  </ItemGroup>
+</Project>

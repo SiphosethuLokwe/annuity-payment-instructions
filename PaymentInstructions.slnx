@@ -2,18 +2,34 @@
   <Folder Name="/src/">
     <Project Path="src/Gateway/Gateway.csproj" />
     <Project Path="src/MockPaymentService/MockPaymentService.csproj" />
-    <Project Path="src/PaymentInstructions.Application/PaymentInstructions.Application.csproj" />
-    <Project Path="src/PaymentInstructions.Domain/PaymentInstructions.Domain.csproj" />
-    <Project Path="src/PaymentInstructions.Host/PaymentInstructions.Host.csproj" />
-    <Project Path="src/PaymentInstructions.Infrastructure/PaymentInstructions.Infrastructure.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Authentication/PaymentInstructions.Application.Authentication.csproj" />
+    <Project Path="src/PaymentInstructions.Application.BackgroundJobs/PaymentInstructions.Application.BackgroundJobs.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Constants/PaymentInstructions.Application.Constants.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Events/PaymentInstructions.Application.Events.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Handlers/PaymentInstructions.Application.Handlers.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Helpers/PaymentInstructions.Application.Helpers.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Models/PaymentInstructions.Application.Models.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Service/PaymentInstructions.Application.Service.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Thirdparty.EligibilityApi/PaymentInstructions.Application.Thirdparty.EligibilityApi.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Thirdparty.PaymentApi/PaymentInstructions.Application.Thirdparty.PaymentApi.csproj" />
+    <Project Path="src/PaymentInstructions.Application.Validators/PaymentInstructions.Application.Validators.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.Entities/PaymentInstructions.Domain.Entities.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.Interfaces/PaymentInstructions.Domain.Interfaces.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.Models/PaymentInstructions.Domain.Models.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.Observability/PaymentInstructions.Domain.Observability.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.Repository/PaymentInstructions.Domain.Repository.csproj" />
+    <Project Path="src/PaymentInstructions.Domain.UnitOfWork/PaymentInstructions.Domain.UnitOfWork.csproj" />
+    <Project Path="src/PaymentInstructions.Infrastructure.Kafka/PaymentInstructions.Infrastructure.Kafka.csproj" />
+    <Project Path="src/PaymentInstructions.Infrastructure.Observability/PaymentInstructions.Infrastructure.Observability.csproj" />
+    <Project Path="src/PaymentInstructions.Infrastructure.Persistence/PaymentInstructions.Infrastructure.Persistence.csproj" />
+    <Project Path="src/PaymentInstructions.Infrastructure.Vault/PaymentInstructions.Infrastructure.Vault.csproj" />
     <Project Path="src/PaymentInstructions.Migrator/PaymentInstructions.Migrator.csproj" />
+    <Project Path="src/PaymentInstructions.Presentation.Api/PaymentInstructions.Presentation.Api.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Gateway.Tests/Gateway.Tests.csproj" />
     <Project Path="tests/MockPaymentService.Tests/MockPaymentService.Tests.csproj" />
-    <Project Path="tests/PaymentInstructions.Application.Tests/PaymentInstructions.Application.Tests.csproj" />
-    <Project Path="tests/PaymentInstructions.Domain.Tests/PaymentInstructions.Domain.Tests.csproj" />
-    <Project Path="tests/PaymentInstructions.Host.Tests/PaymentInstructions.Host.Tests.csproj" />
-    <Project Path="tests/PaymentInstructions.Infrastructure.Tests/PaymentInstructions.Infrastructure.Tests.csproj" />
+    <Project Path="tests/PaymentInstructions.IntegrationTests/PaymentInstructions.IntegrationTests.csproj" />
+    <Project Path="tests/PaymentInstructions.UnitTests/PaymentInstructions.UnitTests.csproj" />
   </Folder>
 </Solution>

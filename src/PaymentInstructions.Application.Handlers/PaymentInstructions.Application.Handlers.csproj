@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\PaymentInstructions.Application.Events\PaymentInstructions.Application.Events.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.Helpers\PaymentInstructions.Application.Helpers.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Entities\PaymentInstructions.Domain.Entities.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Observability\PaymentInstructions.Domain.Observability.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.Repository\PaymentInstructions.Domain.Repository.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Domain.UnitOfWork\PaymentInstructions.Domain.UnitOfWork.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+</Project>
