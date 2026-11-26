@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How It Works</title>
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #5d5d58; --line: #dedcd6;
+  --accent: #2f5fa8; --ok: #2c7a4b; --warn: #a76a00; --bad: #b03a2e; --soft: #eef2f8;
+  --code-bg: #f0efeb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --surface: #1f1f1d; --text: #ecebe6; --muted: #a8a69e; --line: #383733;
+    --accent: #7fa6e3; --ok: #6cc08f; --warn: #e0ad4f; --bad: #e88378; --soft: #232a36; --code-bg: #2a2a27;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --surface: #1f1f1d; --text: #ecebe6; --muted: #a8a69e; --line: #383733;
+  --accent: #7fa6e3; --ok: #6cc08f; --warn: #e0ad4f; --bad: #e88378; --soft: #232a36; --code-bg: #2a2a27;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; }
+h2 { font-size: 1.4rem; margin: 48px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+h3 { font-size: 1.1rem; margin: 24px 0 8px; }
+p, li { max-width: 72ch; }
+.lead { color: var(--muted); font-size: 1.1rem; margin-top: 0; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+nav { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; margin: 24px 0; }
+nav ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+@media (max-width: 600px) { nav ol { columns: 1; } }
+a { color: var(--accent); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 14px 0; }
+.card h3 { margin-top: 0; }
+.tag { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; margin-right: 6px; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.outcomes { display: grid; grid-template-columns: 1fr; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.outcomes li { padding-left: 0; }
+.flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 16px 0; }
+.step { flex: 1 1 150px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 0.93rem; }
+.step b { display: block; }
+.arrow { align-self: center; color: var(--muted); font-size: 1.3rem; }
+@media (max-width: 600px) { .arrow { transform: rotate(90deg); width: 100%; text-align: center; } }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font-size: 0.94rem; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+th { background: var(--soft); }
+.note { border-left: 4px solid var(--accent); background: var(--surface); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+.states { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.states span { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 2px 10px; font-size: 0.9rem; }
+footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>How the payment instruction service works</h1>
+<p class="lead">A plain-language walk-through: what happens when an annuity is activated, which part of the system does each step, and what happens when things go right, go wrong, or go quiet.</p>
+
+<nav>
+<ol>
+  <li><a href="#big-picture">The big picture</a></li>
+  <li><a href="#cast">Who is involved</a></li>
+  <li><a href="#jobs">The background jobs</a></li>
+  <li><a href="#statuses">The statuses</a></li>
+  <li><a href="#scenarios">Every scenario, one by one</a></li>
+  <li><a href="#duplicates">Duplicates and idempotency</a></li>
+  <li><a href="#retries">Retries: when and how often</a></li>
+  <li><a href="#concurrency">Two workers, one row: concurrency</a></li>
+  <li><a href="#constraints">Database rules and why</a></li>
+  <li><a href="#patterns">Patterns used and why</a></li>
+</ol>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="big-picture">1. The big picture</h2>
+<p>When someone's annuity is activated, the annuity system announces it on Kafka. Our service hears that announcement, checks it, turns it into a <b>payment instruction</b>, and sends that instruction to the <b>Payment Service</b>, which actually pays the money. Anyone who needs to know the result can ask our API, or listen to the status events we publish.</p>
+
+<div class="flow">
+  <div class="step"><b>1. Annuity activated</b>The annuity system puts a message on Kafka.</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>2. Saved</b>We save the message in our <b>inbox</b> table first.</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>3. Checked</b>Valid? Eligible? If yes, a <b>Pending</b> instruction is created.</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>4. Sent</b>The instruction is sent to the Payment Service.</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>5. Told</b>Each status change is published on Kafka and visible in the API.</div>
+</div>
+
+<div class="note"><b>The one rule everything else serves:</b> an annuitant must be paid <b>exactly once</b>. Never zero times (a lost payment), never twice (a duplicate payment). Almost every design choice below exists to protect that rule when something crashes, times out or arrives twice.</div>
+
+<!-- ============================================================ -->
+<h2 id="cast">2. Who is involved</h2>
+<div class="table-wrap"><table>
+<tr><th>Part</th><th>What it is</th><th>What it does here</th></tr>
+<tr><td><b>Kafka</b></td><td>A message bus</td><td>Carries "annuity activated" messages in, and our status and rejection events out.</td></tr>
+<tr><td><b>Our service</b></td><td>The .NET app (Presentation.Api)</td><td>Runs the background jobs and the read-only status API.</td></tr>
+<tr><td><b>SQL Server</b></td><td>Our database</td><td>Holds the inbox, the instructions, their history (audit), the outbox and the archive.</td></tr>
+<tr><td><b>Payment Service</b></td><td>The system that pays (a mock locally)</td><td>Receives our instruction and pays it. Can also be asked "did you pay reference P-12345?".</td></tr>
+<tr><td><b>Annuity system</b></td><td>The owner of annuity data (a stub locally)</td><td>Answers "is this annuity allowed to be paid?" (the eligibility check).</td></tr>
+<tr><td><b>Keycloak</b></td><td>Login server</td><td>Gives our service a token to call the Payment Service, and gives API callers a token to read statuses.</td></tr>
+<tr><td><b>Vault</b></td><td>Secret store</td><td>Holds connection strings and passwords, so none are written in config files.</td></tr>
+<tr><td><b>Gateway</b></td><td>The front door (YARP)</td><td>Every outside API call comes through it; a call without a valid token gets <code>401</code>.</td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="jobs">3. The background jobs</h2>
+<p>Nobody presses a button: the service runs <b>six background jobs</b> (plain .NET hosted services) that start with the app and keep working on their own. Five of them wake up every second, look for work in the database, do it, and go back to sleep. Each one only does <i>one</i> job and hands over to the next through the database.</p>
+
+<div class="card">
+<h3>Job 1: Activation consumer</h3>
+<p><b>Woken by:</b> a new message on the Kafka topic <code>annuities.activated.v1</code>.<br>
+<b>Does:</b> saves the message, untouched, into the <code>InboxMessage</code> table. Only <i>after</i> the save does it tell Kafka "I have this one".</p>
+<ul class="outcomes">
+<li><span class="tag ok">Success</span>The row is saved as <b>Received</b>; Kafka moves on to the next message.</li>
+<li><span class="tag warn">Duplicate</span>Same event already saved (or already rejected)? Ignored, and Kafka is told "done".</li>
+<li><span class="tag bad">Failure</span>Database down? It does <b>not</b> tell Kafka "done", so Kafka hands the same message over again. Nothing is lost.</li>
+</ul>
+<p><b>Why save first:</b> if we did the work straight from Kafka and crashed halfway, the message would be gone. Saving first means the database is the safety net.</p>
+</div>
+
+<div class="card">
+<h3>Job 2: Instruction creator</h3>
+<p><b>Woken by:</b> its timer, every second. Looks for <b>Received</b> inbox rows that are due.<br>
+<b>Does:</b> reads the JSON, validates it, checks the annuity is eligible, makes sure there isn't already an active instruction for that annuity, then creates a <b>Pending</b> payment instruction.</p>
+<ul class="outcomes">
+<li><span class="tag ok">Success</span>A new instruction (status <b>Pending</b>, a reference like <code>P-12354</code>) is created, and the inbox row becomes <b>Processed</b>, all in one save.</li>
+<li><span class="tag bad">Rejected</span>Bad JSON, a wrong field, a suspended or unknown annuity, or an annuity that already has an active instruction: the message <b>moves out of the inbox</b> into <code>RejectedInboxMessage</code> with the reason, and a rejection event is published so the sender finds out.</li>
+<li><span class="tag warn">Can't check yet</span>The annuity system is down: the row stays <b>Received</b> and is tried again later (10 s, 20 s, 40 s...). After 5 tries it becomes <b>Failed</b> for a person to look at.</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>Job 3: Submission worker</h3>
+<p><b>Woken by:</b> its timer, every second. Looks for <b>Pending</b> instructions that are due.<br>
+<b>Does:</b> marks the instruction <b>Submitting</b> (with a 30-second lease, see <a href="#concurrency">section 8</a>) and saves that <i>before</i> calling anything. Then it sends the instruction to the Payment Service, with the reference as the <code>Idempotency-Key</code>.</p>
+<ul class="outcomes">
+<li><span class="tag ok">Success</span>The Payment Service says "paid": <b>Succeeded</b>, and its payment id is stored.</li>
+<li><span class="tag bad">Rejected</span>The Payment Service says "no" (a business reason): <b>Failed</b>. Not retried, because asking again won't change the answer.</li>
+<li><span class="tag warn">Not processed</span>503, 429, 401 and similar mean "it didn't act": back to <b>Pending</b>, sent again later. After 5 attempts: <b>ManualReview</b>.</li>
+<li><span class="tag warn">Timeout</span>No answer within 5 s. We <b>don't know</b> whether it paid, so it becomes <b>Unknown</b> and is <b>never resent blindly</b>. Job 4 finds out.</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>Job 4: Reconciliation worker</h3>
+<p><b>Woken by:</b> its timer, every second. Looks for <b>Unknown</b> instructions that are due, plus <b>Submitting</b> ones whose lease has run out (the worker that took them must have died).<br>
+<b>Does:</b> asks the Payment Service "what happened to reference P-12345?" (a safe read; it pays nothing).</p>
+<ul class="outcomes">
+<li><span class="tag ok">It was paid</span><b>Succeeded</b>. This is the case-study scenario: the payment went through, only the answer was lost.</li>
+<li><span class="tag bad">It failed there</span><b>Failed</b>.</li>
+<li><span class="tag warn">Never received</span>Back to <b>Pending</b>, so Job 3 resends it with the <b>same reference</b>. Safe, because the Payment Service knows that key.</li>
+<li><span class="tag warn">Can't tell yet</span>Ask again later. After 10 checks: <b>ManualReview</b>.</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>Job 5: Outbox publisher</h3>
+<p><b>Woken by:</b> its timer, every second. Looks for unpublished rows in <code>OutboxMessage</code>.<br>
+<b>Does:</b> publishes each one to Kafka (status changes and rejections), in order, then marks it published.</p>
+<ul class="outcomes">
+<li><span class="tag ok">Success</span>Event is on Kafka; the row is marked published.</li>
+<li><span class="tag bad">Failure</span>Kafka down: it stops at the first failure and tries again on the next tick, so events never jump the queue. Nothing is lost: the rows wait in the database.</li>
+</ul>
+<p><b>Why an outbox:</b> we never "save to the database <i>and</i> publish to Kafka" as two separate actions, because a crash between them would leave the two disagreeing. The event is written in the <b>same save</b> as the status change, and this job delivers it afterwards.</p>
+</div>
+
+<div class="card">
+<h3>Job 6: Archive job</h3>
+<p><b>Woken by:</b> the clock, once a night at 02:00 UTC.<br>
+<b>Does:</b> moves finished rows into the <code>archive</code> schema so the working tables stay small and fast: processed inbox rows after 30 days, rejected rows after 30 days, published outbox rows after 7 days. Each batch is one SQL statement, so a row is moved exactly once or not at all.</p>
+<ul class="outcomes">
+<li><span class="tag bad">Safety check</span>It refuses to run if the inbox would be cleaned sooner than Kafka forgets its messages (7 days). Otherwise a late redelivery could slip past the duplicate check.</li>
+</ul>
+</div>
+
+<p>There is also a small seventh helper, the <b>status gauge</b>, which only counts instructions per status for the dashboards (Prometheus). It changes nothing.</p>
+
+<!-- ============================================================ -->
+<h2 id="statuses">4. The statuses</h2>
+<h3>Inbox message</h3>
+<div class="states"><span>Received: waiting to be checked</span><span>Processed: became an instruction</span><span>Failed: annuity system down too often; a person decides</span></div>
+<p>A rejected message is not a status: it <b>leaves</b> the inbox for <code>RejectedInboxMessage</code> (our dead-letter store). The rule: a <b>rejection</b> is a verdict on the message itself (it won't change on a retry), so it moves out. A <b>failure</b> is about our circumstances (a dependency was down), so it stays and can be put back to Received.</p>
+
+<h3>Payment instruction</h3>
+<div class="states"><span>1 Pending</span><span>2 Submitting</span><span>3 Unknown</span><span>4 Succeeded</span><span>5 Failed</span><span>6 ManualReview</span><span>7 Cancelled</span></div>
+<p>Every change is written to <code>PaymentInstructionAudit</code> (who, when, why), with an event in the outbox, in the same save. That's the history you see in <code>vw_PaymentInstructionAudit</code>.</p>
+
+<!-- ============================================================ -->
+<h2 id="scenarios">5. Every scenario, one by one</h2>
+<p>These match <code>docs/manual-test-scenarios.md</code>, so you can produce each one in Kafka UI and watch it.</p>
+
+<div class="table-wrap"><table>
+<tr><th>#</th><th>Scenario</th><th>What happens</th><th>Ends as</th></tr>
+<tr><td>A</td><td>Normal payment</td><td>Saved &rarr; created Pending &rarr; Submitting &rarr; Payment Service pays.</td><td class="ok">Succeeded</td></tr>
+<tr><td>B</td><td><b>Paid, but the answer is lost</b> (the case study, P-12345)</td><td>Payment Service pays, then answers too late. We time out &rarr; <b>Unknown</b>, not resent. Reconciliation asks &rarr; "paid".</td><td class="ok">Succeeded, paid once</td></tr>
+<tr><td>C</td><td>Timed out and never received</td><td>Timeout &rarr; Unknown &rarr; reconciliation asks &rarr; "never heard of it" &rarr; Pending &rarr; resent with the same reference.</td><td class="ok">Succeeded, 2 attempts, paid once</td></tr>
+<tr><td>D</td><td>Payment Service says no</td><td>Business rejection. Not retried.</td><td class="bad">Failed</td></tr>
+<tr><td>E</td><td>Payment Service down</td><td>503 &rarr; back to Pending, waits 10 s, 20 s, 40 s, 80 s. After 5 attempts it stops.</td><td class="warn">ManualReview</td></tr>
+<tr><td>F</td><td>The same message twice</td><td>Second copy refused by the unique EventId. No new instruction.</td><td>Ignored</td></tr>
+<tr><td>G</td><td>New message for an annuity that already has an active instruction</td><td>One active instruction per annuity.</td><td class="bad">Rejected: ActiveInstructionExists</td></tr>
+<tr><td>H</td><td>Not JSON at all</td><td>Still saved first (nothing is lost), then moved out.</td><td class="bad">Rejected: MalformedPayload</td></tr>
+<tr><td>I</td><td>Negative amount</td><td>Validation names the field.</td><td class="bad">Rejected: InvalidPayload</td></tr>
+<tr><td>J</td><td>Schema version 2</td><td>We only understand version 1.</td><td class="bad">Rejected: UnsupportedSchemaVersion</td></tr>
+<tr><td>K</td><td>Suspended annuity (ANN-200001)</td><td>Eligibility check says no.</td><td class="bad">Rejected: NotEligible</td></tr>
+<tr><td>L</td><td>Unknown annuity (ANN-404404)</td><td>The annuity system doesn't know it.</td><td class="bad">Rejected: AnnuityNotFound</td></tr>
+<tr><td>M</td><td>Annuity system down (ANN-503503)</td><td>Not rejected: the message is fine. Stays Received, retried with growing waits. After 5 tries it stops.</td><td class="warn">Inbox Failed</td></tr>
+<tr><td>&ndash;</td><td>Our worker crashes mid-payment</td><td>Row stuck in Submitting. When its 30 s lease runs out, reconciliation treats it as Unknown and asks first.</td><td class="ok">Recovered, paid once</td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="duplicates">6. Duplicates and idempotency</h2>
+<p>Kafka promises "at least once", meaning a message can arrive twice. Networks time out. Workers crash and restart. So "do it twice" must always be harmless. We have a guard at every door:</p>
+<div class="table-wrap"><table>
+<tr><th>Where</th><th>Guard</th><th>Stops</th></tr>
+<tr><td>Coming in</td><td>Unique <code>EventId</code>, and unique Kafka position (topic, partition, offset), on the inbox <i>and</i> on the rejected table</td><td>The same message being processed twice, even a broken one with no EventId.</td></tr>
+<tr><td>Creating</td><td>Unique <code>SourceEventId</code> on the instruction; only one <i>active</i> instruction per annuity</td><td>Two instructions from one event, or two live instructions for one annuity.</td></tr>
+<tr><td>Paying</td><td>The reference (e.g. <code>P-12345</code>) is sent as the <code>Idempotency-Key</code>; we never resend after a timeout without asking first</td><td>The Payment Service paying the same instruction twice.</td></tr>
+<tr><td>Going out</td><td>Each event has its own unique <code>EventId</code></td><td>Listeners being confused if Kafka delivers our event twice: they can ignore the repeat.</td></tr>
+</table></div>
+<div class="note"><b>Idempotent</b> just means "doing it again changes nothing". Pressing a lift button five times still calls one lift.</div>
+
+<!-- ============================================================ -->
+<h2 id="retries">7. Retries: when and how often</h2>
+<p>Every retry waits a little longer than the last (10 s, 20 s, 40 s... never more than 15 minutes), plus a small random extra (up to 20%) so a thousand instructions don't all retry in the same second. Every retry has a limit, after which a person is asked to look.</p>
+<div class="table-wrap"><table>
+<tr><th>What</th><th>Retried when</th><th>Limit</th><th>Then</th></tr>
+<tr><td>Eligibility check</td><td>Annuity system unavailable</td><td>5 tries</td><td>Inbox <b>Failed</b></td></tr>
+<tr><td>Sending a payment</td><td>Payment Service said "not processed" (503, 429...)</td><td>5 attempts</td><td><b>ManualReview</b></td></tr>
+<tr><td>Status check</td><td>Answer was inconclusive</td><td>10 checks</td><td><b>ManualReview</b></td></tr>
+<tr><td>Kafka consumer</td><td>Couldn't save to the inbox</td><td>Until it works</td><td>Message redelivered; nothing lost</td></tr>
+<tr><td>Outbox publisher</td><td>Kafka unavailable</td><td>Until it works</td><td>Events wait safely in the table</td></tr>
+<tr><td>HTTP layer (Polly)</td><td>A <b>GET</b> (status check) fails briefly</td><td>A few quick retries</td><td>Reported as inconclusive</td></tr>
+</table></div>
+<p><b>Important:</b> a POST (paying) is <b>never</b> retried automatically by the HTTP layer. Retrying a payment is a business decision, made only by the submission and reconciliation workers with the rules above. A 5-second timeout and a circuit breaker stop us from hammering a Payment Service that is already struggling.</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">8. Two workers, one row: concurrency</h2>
+<p>The service can run as several copies (pods) at once, all reading the same database. Three tools stop them from stepping on each other:</p>
+
+<div class="card">
+<h3>1. Claiming work: "lock, but skip what's taken"</h3>
+<p>When a worker picks up work it uses <code>UPDLOCK, READPAST</code>: lock the rows I take, and skip any row someone else has already locked instead of waiting for it. Two workers asking at the same moment get <b>different</b> rows. The claim is a short transaction: lock, mark, commit, done in milliseconds.</p>
+</div>
+
+<div class="card">
+<h3>2. The lease: "I'm on it; if you don't hear from me in 30 s, assume I'm gone"</h3>
+<p>We never hold a database lock while waiting for the Payment Service (that could take seconds, and would block everything). Instead the worker writes <code>Submitting</code> with <code>LeaseExpiresAtUtc = now + 30 s</code> and commits. If it crashes, the row would otherwise be stuck forever (a <b>lost payment</b>); resetting it blindly could pay twice (a <b>duplicate</b>). So when the lease runs out, reconciliation treats it as Unknown and <b>asks the Payment Service first</b>. A lock dies with the worker; a lease is written down, so it survives a crash.</p>
+</div>
+
+<div class="card">
+<h3>3. The row version: "only save if nobody changed it since I read it"</h3>
+<p>Every instruction has a <code>RowVersion</code> that SQL Server changes on every update. When a worker saves, it says "update this row, but only if the version is still the one I read". If a slow worker comes back after reconciliation already moved the row on, its save is <b>refused</b>, so it can't overwrite the newer, correct status. This is <b>optimistic</b> concurrency: no lock is held while thinking, and a clash is caught at the moment of saving.</p>
+</div>
+
+<div class="note"><b>Why both kinds?</b> <i>Pessimistic</i> (lock) for the moment of picking up work, because two workers must never take the same row. <i>Optimistic</i> (row version) for the long part, because nobody should hold a lock during a network call.</div>
+
+<!-- ============================================================ -->
+<h2 id="constraints">9. Database rules and why</h2>
+<p>The code checks these rules too, but the database is the last line of defence: it holds even if two copies of the code race each other.</p>
+<div class="table-wrap"><table>
+<tr><th>Rule</th><th>Why</th></tr>
+<tr><td>Unique <code>EventId</code> on inbox and rejected tables (when present)</td><td>The same activation is never processed twice.</td></tr>
+<tr><td>Unique (Topic, Partition, Offset) on inbox and rejected tables</td><td>Catches a redelivered message even when it's so broken it has no EventId.</td></tr>
+<tr><td>Unique <code>Reference</code> on instructions</td><td>The reference is the Payment Service's idempotency key: two instructions with one key would be a disaster.</td></tr>
+<tr><td>Unique <code>SourceEventId</code> on instructions</td><td>One event makes at most one instruction.</td></tr>
+<tr><td>One <b>active</b> instruction per annuity (unique, except Failed and Cancelled)</td><td>An annuity can't have two live payments at once; after a failure a new one is allowed.</td></tr>
+<tr><td>Unique (Instruction, StatusVersion) on the audit</td><td>The history can't have two "version 3" entries; it is a clean, ordered story.</td></tr>
+<tr><td><code>RowVersion</code> on instructions</td><td>Stops a stale worker overwriting a newer status (section 8).</td></tr>
+<tr><td>Status lookup tables + foreign keys</td><td>Only real statuses can be stored, and SSMS can show the names, not numbers.</td></tr>
+<tr><td>Outbox payload must be valid JSON (<code>ISJSON</code>)</td><td>We never publish garbage. (The inbox has <b>no</b> such check on purpose: a broken incoming message must still be saved.)</td></tr>
+<tr><td>Filtered indexes on "due" rows only</td><td>Workers poll every second; they only scan the few unfinished rows, not millions of finished ones.</td></tr>
+<tr><td>A database sequence for references (<code>NEXT VALUE FOR</code>)</td><td>Unique, gap-tolerant numbers even with several copies running.</td></tr>
+<tr><td>The app's login can only read and write data</td><td>It can't change tables; only the separate Migrator login can.</td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="patterns">10. Patterns used and why</h2>
+<div class="table-wrap"><table>
+<tr><th>Pattern</th><th>In one sentence</th><th>Why here</th></tr>
+<tr><td><b>Inbox</b></td><td>Save every incoming message before acting on it.</td><td>A crash never loses a message, and duplicates are caught at the door.</td></tr>
+<tr><td><b>Outbox</b></td><td>Write the event in the same save as the change; publish it afterwards.</td><td>The database and Kafka can never disagree about what happened.</td></tr>
+<tr><td><b>Dead-letter store</b></td><td>Bad messages move to <code>RejectedInboxMessage</code> with a reason.</td><td>The inbox stays lean, nothing is thrown away, and you can query why with plain SQL.</td></tr>
+<tr><td><b>Repository</b></td><td>One class per table that hides how data is read and written (EF Core or SQL).</td><td>Business logic talks about "pending instructions", not SQL. It can be tested with a fake, and the database can change without touching the logic.</td></tr>
+<tr><td><b>Unit of work</b></td><td>Collect all the changes, then save them together in one transaction.</td><td>An instruction, its audit row and its event are saved all together or not at all.</td></tr>
+<tr><td><b>State machine</b></td><td>The instruction itself decides which status changes are allowed.</td><td>You can't jump from Succeeded back to Pending by mistake; every change is checked and recorded.</td></tr>
+<tr><td><b>Competing consumers</b></td><td>Several workers share one queue (a table) safely.</td><td>Scale out by adding copies; <code>UPDLOCK, READPAST</code> keeps them apart.</td></tr>
+<tr><td><b>Lease</b></td><td>A time-limited claim written to the database.</td><td>A crashed worker's job is recovered safely (section 8).</td></tr>
+<tr><td><b>Optimistic concurrency</b></td><td>Save only if the row is unchanged since you read it.</td><td>No locks during slow network calls; stale writes are refused.</td></tr>
+<tr><td><b>Idempotency key</b></td><td>Send the same reference every time you ask the Payment Service to pay one instruction.</td><td>A resend can never become a second payment.</td></tr>
+<tr><td><b>Reconciliation</b></td><td>When unsure, ask before acting.</td><td>A timeout is treated as "unknown", never as "failed" or "try again".</td></tr>
+<tr><td><b>Exponential backoff + jitter</b></td><td>Wait longer after each failure, with a little randomness.</td><td>Gives a struggling service room to recover, without everyone retrying at once.</td></tr>
+<tr><td><b>Circuit breaker + timeout</b> (Polly)</td><td>Stop calling a service that keeps failing, for a short while.</td><td>Protects both sides when the Payment Service is down.</td></tr>
+<tr><td><b>Clean architecture</b> (TFG layout)</td><td>Domain &larr; Application &larr; Infrastructure &larr; Presentation.</td><td>Business rules don't depend on Kafka, SQL or HTTP; tests enforce the layering.</td></tr>
+</table></div>
+
+<footer>Payment instruction service: how it works. Matches the code on <code>feature/lean-inbox</code>.</footer>
+</main>
+</body>
+</html>
