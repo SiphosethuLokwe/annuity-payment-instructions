@@ -20,6 +20,6 @@ new_uuid() {
 }
 
 sql() {
-  docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" \
+  docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -b -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" \
     -d PaymentInstructions -W -s ' | ' -Q "SET NOCOUNT ON; $1"
 }

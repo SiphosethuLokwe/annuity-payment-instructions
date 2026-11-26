@@ -57,7 +57,7 @@ The workers that call steps 2 and 4–6 on a timer are in `Application.Backgroun
 
 ## Demo (about 10 minutes)
 
-Every script is in `scripts/`. `scripts/show-data.sh` prints what SSMS would show: instructions, audit trail, inbox and outbox.
+Every script is in `scripts/`. `scripts/show-data.sh` prints what SSMS would show: instructions, audit trail, inbox and outbox. `scripts/reset-data.sh` empties the database (working and archive tables, references back to P-12345) and the mock's payments, so a scenario can start from nothing; add `-y` to skip the question.
 
 **1. The normal flow.**
 ```bash
