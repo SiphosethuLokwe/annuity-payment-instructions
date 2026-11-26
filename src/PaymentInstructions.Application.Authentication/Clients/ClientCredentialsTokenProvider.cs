@@ -12,13 +12,18 @@ namespace PaymentInstructions.Application.Authentication.Clients;
 /// <summary>
 /// OAuth2 client credentials. The token is cached and refreshed shortly before it expires, so the identity
 /// provider is not called on every request. One caller refreshes at a time.
+/// The provider lives for the whole process, so it asks the factory for a client on every token request
+/// instead of keeping one: the factory rotates the underlying connection handlers, and a moved identity
+/// provider (new IP behind the same name) is picked up.
 /// </summary>
 internal sealed class ClientCredentialsTokenProvider(
-    HttpClient http,
+    IHttpClientFactory httpClientFactory,
     IOptions<OAuthClientOptions> options,
     TimeProvider timeProvider,
     ILogger<ClientCredentialsTokenProvider> logger) : ITokenProvider, IDisposable
 {
+    public const string HttpClientName = "oauth-token";
+
     private const string GrantType = "client_credentials";
 
     private readonly OAuthClientOptions _options = options.Value;
@@ -67,6 +72,7 @@ internal sealed class ClientCredentialsTokenProvider(
 
         try
         {
+            using HttpClient http = httpClientFactory.CreateClient(HttpClientName);
             using HttpResponseMessage response = await http.PostAsync(_options.TokenEndpoint, form, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {

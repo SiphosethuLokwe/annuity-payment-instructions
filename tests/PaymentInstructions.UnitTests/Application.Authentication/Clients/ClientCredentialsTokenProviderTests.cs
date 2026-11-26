@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Moq;
 using PaymentInstructions.Application.Authentication.Clients;
 using PaymentInstructions.Application.Authentication.Exceptions;
 using PaymentInstructions.Application.Models.Configuration;
@@ -11,6 +12,25 @@ namespace PaymentInstructions.UnitTests.Application.Authentication.Clients;
 public sealed class ClientCredentialsTokenProviderTests
 {
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 30, 8, 0, 0, TimeSpan.Zero));
+    private readonly Mock<IHttpClientFactory> _clients = new();
+
+    [Fact]
+    public async Task GetTokenAsync_EveryRefresh_UsesAFreshClientFromTheFactory()
+    {
+        StubHttpHandler handler = new StubHttpHandler()
+            .Respond(HttpStatusCode.OK, """{"access_token":"token-1","expires_in":300}""")
+            .Respond(HttpStatusCode.OK, """{"access_token":"token-2","expires_in":300}""");
+        ClientCredentialsTokenProvider provider = Provider(handler);
+
+        await provider.GetTokenAsync(CancellationToken.None);
+        await provider.GetTokenAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(275));
+        await provider.GetTokenAsync(CancellationToken.None);
+
+        // One client per token request (two requests), none while the cached token is reused: the factory can
+        // rotate its connection handlers, so a moved identity provider (new DNS record) is picked up.
+        _clients.Verify(f => f.CreateClient(ClientCredentialsTokenProvider.HttpClientName), Times.Exactly(2));
+    }
 
     [Fact]
     public async Task GetTokenAsync_FirstCall_PostsClientCredentialsAndReturnsTheToken()
@@ -70,9 +90,11 @@ public sealed class ClientCredentialsTokenProviderTests
         await Assert.ThrowsAsync<TokenAcquisitionException>(() => Provider(handler).GetTokenAsync(CancellationToken.None));
     }
 
-    private ClientCredentialsTokenProvider Provider(StubHttpHandler handler) =>
-        new(
-            new HttpClient(handler),
+    private ClientCredentialsTokenProvider Provider(StubHttpHandler handler)
+    {
+        _clients.Setup(f => f.CreateClient(ClientCredentialsTokenProvider.HttpClientName)).Returns(() => new HttpClient(handler, disposeHandler: false));
+        return new(
+            _clients.Object,
             Microsoft.Extensions.Options.Options.Create(new OAuthClientOptions
             {
                 TokenEndpoint = new Uri("http://keycloak/realms/annuities/protocol/openid-connect/token"),
@@ -82,4 +104,5 @@ public sealed class ClientCredentialsTokenProviderTests
             }),
             _time,
             NullLogger<ClientCredentialsTokenProvider>.Instance);
+    }
 }
