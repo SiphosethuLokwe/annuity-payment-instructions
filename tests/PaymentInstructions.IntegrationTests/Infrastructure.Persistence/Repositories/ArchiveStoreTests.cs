@@ -13,26 +13,24 @@ public sealed class ArchiveStoreTests(SqlServerFixture sql)
     private static readonly DateTime CutOff = Builders.Now.AddDays(1);
 
     [Fact]
-    public async Task ArchiveInboxBatchAsync_MovesOnlyFinishedRowsOlderThanTheCutOff()
+    public async Task ArchiveInboxBatchAsync_MovesOnlyProcessedRowsOlderThanTheCutOff()
     {
         string connectionString = await sql.CreateDatabaseAsync();
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         InboxMessage processed = Builders.Inbox(1);
-        InboxMessage rejected = Builders.Inbox(2);
         InboxMessage received = Builders.Inbox(3);
         InboxMessage failed = Builders.Inbox(4);
-        db.InboxMessages.AddRange(processed, rejected, received, failed);
+        db.InboxMessages.AddRange(processed, received, failed);
         await db.SaveChangesAsync();
         processed.MarkProcessed(Guid.NewGuid(), Builders.Now);
-        rejected.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
         failed.RecordTransientFailure("ELIGIBILITY_UNAVAILABLE", Builders.Now, Builders.Now, maxAttempts: 1);
         await db.SaveChangesAsync();
 
         int moved = await new ArchiveStore(db).ArchiveInboxBatchAsync(CutOff, 100, CancellationToken.None);
 
-        Assert.Equal(2, moved);
+        Assert.Equal(1, moved);
         Assert.Equal([received.Id, failed.Id], await db.InboxMessages.AsNoTracking().OrderBy(m => m.Id).Select(m => m.Id).ToListAsync());
-        Assert.Equal([processed.Id, rejected.Id], await db.Database.SqlQueryRaw<long>("SELECT [Id] AS [Value] FROM [archive].[InboxMessage] ORDER BY [Id]").ToListAsync());
+        Assert.Equal([processed.Id], await db.Database.SqlQueryRaw<long>("SELECT [Id] AS [Value] FROM [archive].[InboxMessage] ORDER BY [Id]").ToListAsync());
     }
 
     [Fact]
@@ -46,10 +44,8 @@ public sealed class ArchiveStoreTests(SqlServerFixture sql)
         inbox.Add(old);
         inbox.Add(recent);
         await db.SaveChangesAsync();
-        old.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
-        recent.Reject(InboxRejectionReason.InvalidPayload, "bad", null, CutOff.AddHours(1));
-        inbox.MoveToRejected(old);
-        inbox.MoveToRejected(recent);
+        inbox.MoveToRejected(old, old.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now));
+        inbox.MoveToRejected(recent, recent.Reject(InboxRejectionReason.InvalidPayload, "bad", null, CutOff.AddHours(1)));
         await db.SaveChangesAsync();
 
         int moved = await new ArchiveStore(db).ArchiveRejectedBatchAsync(CutOff, 100, CancellationToken.None);

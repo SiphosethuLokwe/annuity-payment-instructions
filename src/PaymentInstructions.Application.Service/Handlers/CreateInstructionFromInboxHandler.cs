@@ -224,10 +224,10 @@ public sealed class CreateInstructionFromInboxHandler(
         DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        message.Reject(reason, detail, annuityId, nowUtc);
+        RejectedInboxMessage rejected = message.Reject(reason, detail, annuityId, nowUtc);
 
         // One save: the row leaves the inbox for RejectedInboxMessage, and the rejection event goes to the outbox.
-        inbox.MoveToRejected(message);
+        inbox.MoveToRejected(message, rejected);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         metrics.RecordInboxProcessed(MetricOutcomes.Rejected);

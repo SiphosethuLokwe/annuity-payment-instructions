@@ -7,7 +7,7 @@ sql "SELECT Reference, Status, StatusVersion, AnnuityId, SubmissionAttempts, Rec
 echo; echo "== Audit trail"
 sql "SELECT Reference, StatusVersion, FromStatus, ToStatus, Actor, Reason FROM vw_PaymentInstructionAudit ORDER BY Reference, StatusVersion;"
 echo; echo "== Inbox"
-sql "SELECT Id, EventId, Status, RejectionReasonCode, ProcessingAttempts, [Partition], [Offset] FROM vw_InboxMessage ORDER BY Id;"
+sql "SELECT Id, EventId, Status, LastErrorCode, ProcessingAttempts, [Partition], [Offset] FROM vw_InboxMessage ORDER BY Id;"
 echo; echo "== Rejected (moved out of the inbox)"
 sql "SELECT Id, EventId, AnnuityId, Reason, LEFT(Detail, 60) AS Detail, [Partition], [Offset] FROM vw_RejectedInboxMessage ORDER BY Id;"
 echo; echo "== Outbox"

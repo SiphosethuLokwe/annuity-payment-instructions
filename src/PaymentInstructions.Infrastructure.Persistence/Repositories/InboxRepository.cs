@@ -27,9 +27,9 @@ internal sealed class InboxRepository(PaymentInstructionsDbContext db) : IInboxR
             ? db.RejectedInboxMessages.AnyAsync(r => r.EventId == eventId, cancellationToken)
             : db.RejectedInboxMessages.AnyAsync(r => r.Topic == message.Topic && r.Partition == message.Partition && r.Offset == message.Offset, cancellationToken);
 
-    public void MoveToRejected(InboxMessage message)
+    public void MoveToRejected(InboxMessage message, RejectedInboxMessage rejected)
     {
-        db.RejectedInboxMessages.Add(RejectedInboxMessage.From(message));
+        db.RejectedInboxMessages.Add(rejected);
         db.InboxMessages.Remove(message);
     }
 

@@ -13,7 +13,7 @@ internal static class InstructionSql
         "[LeaseExpiresAtUtc], [ExternalPaymentId], [LastErrorCode], [CreatedAtUtc], [UpdatedAtUtc], [RowVersion]";
 
     private const string InboxColumns =
-        "[Id], [EventId], [Topic], [Partition], [Offset], [Payload], [StatusId], [RejectionReasonCode], [RejectionDetail], " +
+        "[Id], [EventId], [Topic], [Partition], [Offset], [Payload], [StatusId], " +
         "[LastErrorCode], [ProcessingAttempts], [NextAttemptAtUtc], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId]";
 
     public const string LockDueForSubmission =

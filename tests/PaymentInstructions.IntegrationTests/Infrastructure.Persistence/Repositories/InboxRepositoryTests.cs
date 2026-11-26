@@ -59,8 +59,7 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         repository.Add(message);
         await unitOfWork.SaveChangesAsync(CancellationToken.None);
 
-        message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now);
-        repository.MoveToRejected(message);
+        repository.MoveToRejected(message, message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", Builders.Now));
         await unitOfWork.SaveChangesAsync(CancellationToken.None);
 
         Assert.Equal(0, await db.InboxMessages.CountAsync());
@@ -148,8 +147,7 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         PaymentInstructionsUnitOfWork unitOfWork = new(db);
         repository.Add(message);
         await unitOfWork.SaveChangesAsync(CancellationToken.None);
-        message.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now);
-        repository.MoveToRejected(message);
+        repository.MoveToRejected(message, message.Reject(InboxRejectionReason.InvalidPayload, "bad", null, Builders.Now));
         await unitOfWork.SaveChangesAsync(CancellationToken.None);
     }
 

@@ -56,8 +56,8 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxMessageStatus.Rejected, message.Status);
-        Assert.Equal(InboxRejectionReason.MalformedPayload, message.RejectionReason);
+        Assert.DoesNotContain(message, _inbox.Messages);
+        Assert.Equal(InboxRejectionReason.MalformedPayload, RejectedReason());
         Assert.Single(_unitOfWork.SavedRejections);
         Assert.Empty(_instructions.Instructions);
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Rejected}"));
@@ -98,8 +98,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
     public async Task CreateInstructionsFromInboxAsync_EventAlreadyRejected_RemovesTheRedeliveredCopyWithoutANewRejection()
     {
         InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 99, "{}", TestData.Now);
-        original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, TestData.Now);
-        _inbox.Rejected.Add(RejectedInboxMessage.From(original));
+        _inbox.Rejected.Add(original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, TestData.Now));
         InboxMessage redelivered = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 100, TestData.Json(TestData.ValidActivation()), TestData.Now);
         _inbox.Seed(redelivered);
 
@@ -119,7 +118,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxRejectionReason.UnsupportedSchemaVersion, message.RejectionReason);
+        Assert.Equal(InboxRejectionReason.UnsupportedSchemaVersion, RejectedReason());
     }
 
     [Fact]
@@ -129,8 +128,8 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxRejectionReason.InvalidPayload, message.RejectionReason);
-        Assert.Contains(nameof(AnnuityActivatedV1.PaymentDay), message.RejectionDetail, StringComparison.Ordinal);
+        Assert.Equal(InboxRejectionReason.InvalidPayload, RejectedReason());
+        Assert.Contains(nameof(AnnuityActivatedV1.PaymentDay), _inbox.Rejected.Single().Detail, StringComparison.Ordinal);
         Assert.Equal("ANN-100245", _unitOfWork.SavedRejections.Single().AnnuityId);
     }
 
@@ -142,7 +141,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxRejectionReason.NotEligible, message.RejectionReason);
+        Assert.Equal(InboxRejectionReason.NotEligible, RejectedReason());
         Assert.Empty(_instructions.Instructions);
     }
 
@@ -154,7 +153,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxRejectionReason.AnnuityNotFound, message.RejectionReason);
+        Assert.Equal(InboxRejectionReason.AnnuityNotFound, RejectedReason());
     }
 
     [Fact]
@@ -165,7 +164,7 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
 
-        Assert.Equal(InboxRejectionReason.ActiveInstructionExists, message.RejectionReason);
+        Assert.Equal(InboxRejectionReason.ActiveInstructionExists, RejectedReason());
         Assert.Single(_instructions.Instructions);
     }
 
@@ -243,4 +242,6 @@ public sealed class CreateInstructionFromInboxHandlerTests
         _inbox.Seed(message);
         return await Task.FromResult(message);
     }
+
+    private InboxRejectionReason RejectedReason() => Assert.Single(_inbox.Rejected).Reason;
 }

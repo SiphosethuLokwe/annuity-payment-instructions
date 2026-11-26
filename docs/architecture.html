@@ -296,7 +296,7 @@ Published by the activation system. Message key = `annuityId`, so all events for
 - `paymentFrequency` is one of `MONTHLY`, `QUARTERLY`, `ANNUALLY`.
 - `paymentDay` is 1 to 28, so the day exists in every month (assumption A4).
 
-A message that isn't valid JSON at all is still saved in the inbox first, then rejected with reason `MalformedPayload` and moved to `RejectedInboxMessage`. That table is our dead-letter store (like TFG's dead-letter and unmatched payment tables): nothing is thrown away, everything is visible in one place, and the inbox stays lean. Its `EventId` and (topic, partition, offset) are unique too, so a redelivery of a rejected message is still recognised as a duplicate.
+A message that isn't valid JSON at all is still saved in the inbox first, then rejected with reason `MalformedPayload` and moved to `RejectedInboxMessage`. That table is our dead-letter store (like TFG's dead-letter and unmatched payment tables): nothing is thrown away, everything is visible in one place, and the inbox stays lean. The rule for what leaves the inbox: a **rejection** is a verdict on the message itself (it will not change on a retry), so it moves out; a **failure** (the eligibility service was down too often) is about our circumstances, so the row stays in the inbox as `Failed` for a person to put back to `Received`. The inbox therefore has no rejection columns and only three states: Received, Processed, Failed. Its `EventId` and (topic, partition, offset) are unique too, so a redelivery of a rejected message is still recognised as a duplicate.
 
 ### 4.2 Outgoing events
 
@@ -330,7 +330,7 @@ erDiagram
     PaymentInstruction ||--o{ PaymentInstructionAudit : "has history"
 
     InboxMessageStatus {
-        tinyint Id PK "1 Received, 2 Processed, 3 Rejected, 4 Failed"
+        tinyint Id PK "1 Received, 2 Processed, 4 Failed (3 retired)"
         varchar Name UK
     }
     PaymentInstructionStatus {
@@ -345,7 +345,6 @@ erDiagram
         bigint Offset "UX on Topic, Partition, Offset"
         nvarchar Payload "the full message, untouched"
         tinyint StatusId FK
-        varchar RejectionReasonCode
         int ProcessingAttempts
         datetime2 NextAttemptAtUtc
         datetime2 ReceivedAtUtc

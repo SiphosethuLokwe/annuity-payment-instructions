@@ -36,14 +36,14 @@ internal static class OutboxMessageFactory
         };
     }
 
-    public static OutboxMessage Rejected(InboxRejection rejection, KafkaTopicOptions topics)
+    public static OutboxMessage Rejected(RejectedInboxMessage rejection, KafkaTopicOptions topics)
     {
         Guid eventId = Guid.CreateVersion7();
         PaymentInstructionRejectedV1 payload = new()
         {
             EventId = eventId,
-            OccurredAt = rejection.OccurredAtUtc,
-            SourceEventId = rejection.SourceEventId,
+            OccurredAt = rejection.RejectedAtUtc,
+            SourceEventId = rejection.EventId,
             AnnuityId = rejection.AnnuityId,
             ReasonCode = rejection.Reason.ToString(),
             Reason = rejection.Detail,
@@ -53,10 +53,10 @@ internal static class OutboxMessageFactory
         {
             EventId = eventId,
             Topic = topics.Rejections,
-            MessageKey = rejection.AnnuityId ?? rejection.SourceEventId?.ToString() ?? eventId.ToString(),
+            MessageKey = rejection.AnnuityId ?? rejection.EventId?.ToString() ?? eventId.ToString(),
             EventType = EventTypes.PaymentInstructionRejected,
             Payload = JsonSerializer.Serialize(payload, JsonOptions),
-            CreatedAtUtc = rejection.OccurredAtUtc,
+            CreatedAtUtc = rejection.RejectedAtUtc,
         };
     }
 }

@@ -10,11 +10,11 @@ internal static class ArchiveSql
     public const string ArchiveInboxBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[InboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[Partition], DELETED.[Offset], DELETED.[Payload], " +
-        "DELETED.[StatusId], DELETED.[RejectionReasonCode], DELETED.[RejectionDetail], DELETED.[LastErrorCode], " +
+        "DELETED.[StatusId], DELETED.[LastErrorCode], " +
         "DELETED.[ProcessingAttempts], DELETED.[ReceivedAtUtc], DELETED.[ProcessedAtUtc], DELETED.[PaymentInstructionId] " +
         "INTO [archive].[InboxMessage] ([Id], [EventId], [Topic], [Partition], [Offset], [Payload], [StatusId], " +
-        "[RejectionReasonCode], [RejectionDetail], [LastErrorCode], [ProcessingAttempts], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId]) " +
-        "WHERE [StatusId] IN (2, 3) AND [ProcessedAtUtc] < @olderThanUtc";
+        "[LastErrorCode], [ProcessingAttempts], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId]) " +
+        "WHERE [StatusId] = 2 AND [ProcessedAtUtc] < @olderThanUtc";
 
     public const string ArchiveRejectedBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[RejectedInboxMessage] " +

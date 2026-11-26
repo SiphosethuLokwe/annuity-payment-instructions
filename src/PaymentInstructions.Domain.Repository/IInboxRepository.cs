@@ -26,7 +26,7 @@ public interface IInboxRepository
     /// Moves a rejected message from InboxMessage to RejectedInboxMessage. Nothing is written until the unit of
     /// work saves, and that same save writes the rejection event to the outbox.
     /// </summary>
-    void MoveToRejected(InboxMessage message);
+    void MoveToRejected(InboxMessage message, RejectedInboxMessage rejected);
 
     /// <summary>Deletes a redelivered copy of a message that was already handled; saved by the unit of work.</summary>
     void RemoveDuplicate(InboxMessage message);

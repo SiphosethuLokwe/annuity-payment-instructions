@@ -1,5 +1,4 @@
 using PaymentInstructions.Domain.Entities.Enums;
-using PaymentInstructions.Domain.Entities.Exceptions;
 
 namespace PaymentInstructions.Domain.Entities;
 
@@ -11,6 +10,8 @@ namespace PaymentInstructions.Domain.Entities;
 /// </summary>
 public sealed class RejectedInboxMessage
 {
+    public const int DetailMaxLength = 500;
+
     private RejectedInboxMessage()
     {
     }
@@ -40,15 +41,9 @@ public sealed class RejectedInboxMessage
 
     public DateTime RejectedAtUtc { get; private set; }
 
-    public static RejectedInboxMessage From(InboxMessage message)
-    {
-        ArgumentNullException.ThrowIfNull(message);
-        if (message.Status != InboxMessageStatus.Rejected || message.RejectionReason is null || message.ProcessedAtUtc is null)
-        {
-            throw new DomainRuleException($"Inbox message {message.Id} is {message.Status}; only a rejected message can be moved out of the inbox.");
-        }
-
-        return new RejectedInboxMessage
+    /// <summary>Only through <see cref="InboxMessage.Reject"/>, which checks the message is still Received.</summary>
+    internal static RejectedInboxMessage Create(InboxMessage message, InboxRejectionReason reason, string detail, string? annuityId, DateTime nowUtc) =>
+        new()
         {
             Id = message.Id,
             EventId = message.EventId,
@@ -56,12 +51,11 @@ public sealed class RejectedInboxMessage
             Partition = message.Partition,
             Offset = message.Offset,
             Payload = message.Payload,
-            AnnuityId = message.RecordedRejection?.AnnuityId,
-            Reason = message.RejectionReason.Value,
-            Detail = message.RejectionDetail ?? string.Empty,
+            AnnuityId = annuityId,
+            Reason = reason,
+            Detail = detail.Length > DetailMaxLength ? detail[..DetailMaxLength] : detail,
             ProcessingAttempts = message.ProcessingAttempts,
             ReceivedAtUtc = message.ReceivedAtUtc,
-            RejectedAtUtc = message.ProcessedAtUtc.Value,
+            RejectedAtUtc = nowUtc,
         };
-    }
 }

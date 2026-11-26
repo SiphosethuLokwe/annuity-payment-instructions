@@ -9,8 +9,6 @@ namespace PaymentInstructions.Domain.Entities;
 /// </summary>
 public sealed class InboxMessage
 {
-    public const int RejectionDetailMaxLength = 500;
-
     private InboxMessage()
     {
     }
@@ -29,10 +27,6 @@ public sealed class InboxMessage
 
     public InboxMessageStatus Status { get; private set; }
 
-    public InboxRejectionReason? RejectionReason { get; private set; }
-
-    public string? RejectionDetail { get; private set; }
-
     public string? LastErrorCode { get; private set; }
 
     public int ProcessingAttempts { get; private set; }
@@ -44,8 +38,6 @@ public sealed class InboxMessage
     public DateTime? ProcessedAtUtc { get; private set; }
 
     public Guid? PaymentInstructionId { get; private set; }
-
-    public InboxRejection? RecordedRejection { get; private set; }
 
     public static InboxMessage Receive(Guid? eventId, string topic, int partition, long offset, string payload, DateTime nowUtc)
     {
@@ -80,25 +72,16 @@ public sealed class InboxMessage
         LastErrorCode = null;
     }
 
-    public void Reject(InboxRejectionReason reason, string detail, string? annuityId, DateTime nowUtc)
+    /// <summary>
+    /// A rejection is a verdict on the message itself (it won't change on a retry), so the message leaves the
+    /// inbox: the caller moves it to RejectedInboxMessage in the same save, which also writes the rejection event.
+    /// </summary>
+    public RejectedInboxMessage Reject(InboxRejectionReason reason, string detail, string? annuityId, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(detail);
         EnsureReceived();
 
-        string boundedDetail = detail.Length > RejectionDetailMaxLength ? detail[..RejectionDetailMaxLength] : detail;
-
-        Status = InboxMessageStatus.Rejected;
-        RejectionReason = reason;
-        RejectionDetail = boundedDetail;
-        ProcessedAtUtc = nowUtc;
-        RecordedRejection = new InboxRejection
-        {
-            SourceEventId = EventId,
-            AnnuityId = annuityId,
-            Reason = reason,
-            Detail = boundedDetail,
-            OccurredAtUtc = nowUtc,
-        };
+        return RejectedInboxMessage.Create(this, reason, detail, annuityId, nowUtc);
     }
 
     public void RecordTransientFailure(string errorCode, DateTime nowUtc, DateTime nextAttemptAtUtc, int maxAttempts)
@@ -121,8 +104,6 @@ public sealed class InboxMessage
 
     /// <summary>Keeps a claimed row away from other creators while it is being processed.</summary>
     public void Defer(DateTime untilUtc) => NextAttemptAtUtc = untilUtc;
-
-    public void ClearRecordedRejection() => RecordedRejection = null;
 
     private void EnsureReceived()
     {
