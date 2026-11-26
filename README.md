@@ -1,0 +1,130 @@
+# Annuity Payment Instruction Service
+
+> **Confidential:** built for one selection process (Sanlam, Senior Software Engineer case study). Keep this repository private; don't publish or reuse it outside that process.
+
+A resilient payment-instruction service for Life Annuities. When an annuity is activated, the service receives an `AnnuityActivated` event from Kafka, validates it, checks eligibility, creates a payment instruction and submits it to an unreliable external Payment Service. It never pays twice, never loses a payment and never retries forever. Every status change is published for other systems.
+
+**The core rule:** a timeout is not a failure. It means *unknown*, and the service asks the Payment Service what happened before doing anything else.
+
+- Design: [docs/architecture.md](docs/architecture.md) (rendered: [docs/architecture.html](docs/architecture.html)). Start with "the whole flow in plain language".
+- Assumptions: [docs/architecture.md § 15](docs/architecture.md#15-assumptions)
+- How AI was used: [AI-USAGE.md](AI-USAGE.md)
+
+## Run it
+
+**You need:** Docker Desktop with about 6 GB of memory for containers, and a bash shell (Git Bash on Windows) for the demo scripts. The .NET 10 SDK is only needed to run the tests.
+
+```bash
+cp .env.example .env                 # local development secrets; seeds Vault, Keycloak, SQL Server, Kafka
+docker compose up --build -d         # first build takes a few minutes
+docker compose ps                    # wait until payment-instructions is "healthy"
+```
+
+Every image comes from MCR, Quay, GHCR or AWS ECR Public, so no Docker Hub login is needed.
+
+| What | Where |
+|---|---|
+| Status API, through the gateway (token required) | http://localhost:8080/api/v1/payment-instructions |
+| Kafka UI (topics, messages, consumer groups) | http://localhost:8085 |
+| SQL Server (SSMS: `localhost,14333`, login `sa`, password from `.env`) | `localhost,14333` |
+| Keycloak (admin / password from `.env`) | http://localhost:8180 |
+| Vault (token from `.env`) | http://localhost:8200 |
+| Mock Payment Service admin (fault injection) | http://localhost:8090/admin/payments |
+| Prometheus and Jaeger (`docker compose --profile observability up -d`) | http://localhost:9090, http://localhost:16686 |
+
+The service itself is not published to the host. HTTP goes through the gateway, and work arrives through Kafka.
+
+In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit` and `vw_InboxMessage`. They show status names instead of numbers.
+
+## Demo (about 10 minutes)
+
+Every script is in `scripts/`. `scripts/show-data.sh` prints what SSMS would show: instructions, audit trail, inbox and outbox.
+
+**1. The normal flow.**
+```bash
+scripts/publish-activation.sh ANN-100245          # the request from the brief
+scripts/show-data.sh                              # P-12345: Pending → Submitting → Succeeded
+scripts/watch-status-topic.sh                     # the status events another system receives (push)
+scripts/status.sh ANN-100245                      # the same, pulled through the gateway with a token
+```
+
+**2. The case-study problem (P-12345 is processed, but the response is lost).**
+```bash
+scripts/mock-behaviour.sh process-then-timeout    # the mock pays, then answers too late
+scripts/publish-activation.sh ANN-100246
+scripts/show-data.sh                              # Unknown (TIMEOUT), then about 10 s later Succeeded (reconciliation-worker)
+scripts/mock-behaviour.sh payments                # requestsReceived 1, executions 1: paid exactly once
+```
+
+**3. Timed out and never received.** The status check finds nothing, so the instruction is resent with the same reference.
+```bash
+scripts/mock-behaviour.sh slow
+scripts/publish-activation.sh ANN-100247
+scripts/show-data.sh                              # Unknown → Pending → Submitting → Succeeded, attempts 2
+```
+
+**4. Duplicates and bad input never become payments.**
+```bash
+scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111
+scripts/publish-activation.sh ANN-100248 1200 11111111-1111-1111-1111-111111111111   # same eventId: ignored
+scripts/publish-raw.sh '{not json'                                                   # kept, Rejected: MalformedPayload
+scripts/publish-activation.sh ANN-200001                                             # suspended: Rejected: NotEligible
+```
+
+**5. Endless retries are impossible.**
+```bash
+scripts/mock-behaviour.sh unavailable 10
+scripts/publish-activation.sh ANN-100249          # 5 attempts with growing waits (10 s, 20 s, 40 s...), then ManualReview
+```
+The automated test `PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview` shows the same thing in under a second.
+
+**6. Security.**
+```bash
+scripts/status.sh ANN-100245 --no-token           # 401 at the gateway
+scripts/get-token.sh                              # client-credentials token from Keycloak (paste into jwt.io)
+```
+Kafka users have ACLs. For example, the activation system can't read the status topic. Vault gives each application its own token, and each token can read only that application's path.
+
+## Tests
+
+```bash
+dotnet test PaymentInstructions.slnx
+```
+
+| Project | Tests | What it covers |
+|---|---|---|
+| Domain.Tests | 39 | State machine: every transition, attempt limits, lease expiry, inbox lifecycle |
+| Application.Tests | 82 | Validation rules, backoff, every handler path (fakes), dependency rules |
+| Infrastructure.Tests | 66 | **Real SQL Server** (Testcontainers): unique indexes, two workers never claiming the same row, row-version conflicts, audit + outbox in one save, archiving only finished rows, views; Payment Service classification through the real Polly pipeline (timeout → Unknown, no POST retry, GET retried); token caching |
+| Host.Tests | 25 | Status API security (401/403/audience/expiry); **end to end with SQL Server and the real mock**: P-12345 timeout, duplicate activation, never received, retry limit, rejection published |
+| MockPaymentService.Tests | 46 | Idempotency by key, every fault mode, token checks |
+| Gateway.Tests | 24 | Token and scope checks, forwarding, rate limiting |
+
+Line coverage: Domain 98.5%, Application 85.7%. Alert rules have `promtool` tests:
+```bash
+docker run --rm -v "$PWD/monitoring/prometheus:/rules" --entrypoint promtool quay.io/prometheus/prometheus:v3.5.0 test rules /rules/tests/alerts_test.yml
+```
+
+The integration tests need Docker. If Docker Hub can't be reached (Testcontainers pulls its clean-up helper from there), set `TESTCONTAINERS_RYUK_DISABLED=true`.
+
+## Repository layout
+
+```
+src/
+  PaymentInstructions.Domain/          the instruction aggregate and its state machine; inbox message
+  PaymentInstructions.Application/     ports, activation contract + validation, handlers, retry backoff
+  PaymentInstructions.Infrastructure/  EF Core + migrations, SQL claims and archive, Kafka, Payment Service client, Vault, metrics
+  PaymentInstructions.Host/            Kafka consumer, background workers, status API, health, logging, tracing
+  PaymentInstructions.Migrator/        one-off: migrations + least-privilege app login
+  MockPaymentService/                  the unreliable Payment Service, with fault injection
+  Gateway/                             YARP: token, scope and rate limit
+tests/                                 mirrors src
+deploy/                                Kafka (SASL, ACLs, topics), Keycloak realm, Vault seed
+monitoring/prometheus/                 scrape config, alert rules, promtool tests
+scripts/                               demo helpers
+docs/                                  architecture and build plan
+```
+
+## Deliberately simplified
+
+Vault runs in dev mode. Kafka uses SASL/PLAIN on a single broker. Traffic inside the Docker network is plain HTTP. Eligibility is stubbed: every annuity is eligible except `ANN-200001` (suspended), `ANN-404404` (unknown) and `ANN-503503` (eligibility service down). The mock keeps payments in memory. Each simplification has its production counterpart in [docs/architecture.md § 11.5 and § 16](docs/architecture.md#16-engineering-judgement).

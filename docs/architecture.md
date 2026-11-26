@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Agreed**, version 2 (Kafka in, inbox, archiving, status lookup tables) |
+| Status | **Agreed and implemented**, version 2 (Kafka in, inbox, archiving, status lookup tables) |
 | Date | 2026-11-26 |
 | Scope | A representative Payment Instruction service for a Life Annuities platform (interview case study) |
 
@@ -718,7 +718,9 @@ The same pattern applies outbound: the Payment Instruction Service reads its cli
 | SQL Server migration login (schema changes) | Vault `secret/db-migrations` | The migration job only |
 | Kafka SASL username and password | Vault `secret/<application>` | That application |
 
-At startup the service resolves configuration values of the form `VAULT:<path>:<key>`, so `appsettings.json` holds **where** a secret is, never the secret itself. If Vault can't be reached, startup fails with a clear message.
+At startup the service resolves configuration values of the form `VAULT:<path>:<key>` (set as environment variables in Compose), so configuration holds **where** a secret is, never the secret itself. If Vault can't be reached, startup fails with a message naming the key.
+
+**Each application gets its own Vault token** with a policy that can read only its own path (`secret/data/payment-instruction-service`, `secret/data/db-migrations`). No application uses the root token.
 
 ### 11.5 What the prototype simplifies
 | In the prototype | In production |
@@ -735,9 +737,9 @@ At startup the service resolves configuration values of the form `VAULT:<path>:<
 | Concern | What's in the build |
 |---|---|
 | **Logging** | Serilog, structured JSON to stdout. Every line carries `TraceId`, `EventId` or `InstructionReference`, `Status`, `Attempt`. Never names, bank details or amounts with client IDs. |
-| **Metrics** | prometheus-net, `/metrics`. `inbox_messages_received_total{outcome}` (saved, duplicate), `inbox_messages_processed_total{outcome}` (created, rejected, failed), `instructions_by_status` (gauge), `submissions_total{outcome}`, `oldest_unknown_age_seconds`, `manual_review_total`, `payment_service_request_duration_seconds`, `circuit_breaker_state`, `outbox_oldest_unpublished_age_seconds`, `outbox_publish_failures_total`, `archive_rows_moved_total{table}`, `consumer_lag`. |
+| **Metrics** | prometheus-net, `/metrics`. `inbox_messages_received_total{outcome}` (saved, duplicate), `inbox_messages_processed_total{outcome}` (created, rejected, failed), `instructions_by_status` (gauge), `submissions_total{outcome}`, `oldest_unknown_age_seconds`, `manual_review_total`, `payment_service_request_duration_seconds`, `circuit_breaker_open`, `outbox_oldest_unpublished_age_seconds`, `outbox_publish_failures_total`, `archive_rows_moved_total{table}`, `archive_last_success_timestamp_seconds`, `worker_failures_total{worker}`. Consumer lag is visible in Kafka UI; in production it comes from a Kafka exporter. |
 | **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient; a span per worker iteration; the trace id is saved on the audit row, so a database record leads straight to its trace. Exported to Jaeger (optional Compose profile). |
-| **Alerting** (Prometheus rules in `monitoring/`, with `promtool` tests) | Any instruction in `ManualReview` · oldest `Unknown` older than 15 min · submission failure rate over 20% for 10 min · circuit open more than 5 min · oldest unpublished outbox row older than 5 min · any inbox row `Rejected` or `Failed` · consumer lag growing for 10 min · archive job not successful in 26 h · readiness failing · a spike in `401`/`403` at the gateway. |
+| **Alerting** (Prometheus rules in `monitoring/`, with `promtool` tests) | Any instruction in `ManualReview` · oldest `Unknown` older than 15 min · submission failure rate over 20% for 10 min · circuit open more than 5 min · oldest unpublished outbox row older than 5 min · any inbox row `Rejected` or `Failed` · archive job not successful in 26 h · worker iterations failing repeatedly. In production also: consumer lag growing, readiness failing, a spike in `401`/`403` at the gateway. |
 | **Health** | `/health/live` (process up) and `/health/ready` (SQL Server and Kafka reachable), used by Compose health checks and, in production, Kubernetes probes. |
 | **Sensitive data** | Tokens and SASL logins everywhere (section 11); secrets in Vault; least-privilege database and Kafka users; `BankAccountId` is a reference, never an account number; tokens never logged. |
 
@@ -814,9 +816,10 @@ flowchart TB
     graf --> prom
 ```
 
+- Images come from MCR, Quay (Keycloak, Strimzi Kafka, Prometheus, Jaeger), GHCR (Kafka UI) and AWS ECR Public (Vault), so no Docker Hub login is needed.
 - `docker compose up` starts the core: SQL Server, the migration, Kafka (with topics and ACLs), Kafka UI, Vault (seeded), Keycloak, the gateway, the service and the mock.
-- **Demo:** publish an `AnnuityActivated` message with `scripts/publish-activation` (or paste one into Kafka UI), then watch the rows appear in SSMS and the status events arrive in Kafka UI.
-- **Only the gateway is published for API calls.** The service sits on the internal network. `scripts/get-token` fetches a read token for the demo.
+- **Demo:** `scripts/publish-activation.sh` publishes an `AnnuityActivated` message as the activation system's Kafka user; `scripts/show-data.sh` shows the rows; `scripts/watch-status-topic.sh` reads the status events as a consuming system; `scripts/mock-behaviour.sh` drives the fault modes. The README has the full demo.
+- **Only the gateway is published for API calls.** The service sits on the internal network. `scripts/get-token.sh` fetches a read token; `scripts/status.sh` calls the API through the gateway.
 - The mock's admin endpoint `POST /admin/behaviour` sets the next responses (`success`, `fail`, `unavailable`, `slow`, `process-then-timeout`), which drives the live demo.
 - `docker compose --profile observability up` adds Prometheus, Jaeger and Grafana.
 - **Seeing the data in SSMS:** connect to `localhost,14333` with the login in `.env`. Port 14333 avoids clashing with a locally installed SQL Server on 1433. Use the views `vw_PaymentInstruction` and `vw_InboxMessage` to see status names.
