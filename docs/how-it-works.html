@@ -182,7 +182,8 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 <p><b>Woken by:</b> the clock, once a night at 02:00 UTC.<br>
 <b>Does:</b> moves finished rows into the <code>archive</code> schema so the working tables stay small and fast: processed inbox rows after 30 days, rejected rows after 30 days, published outbox rows after 7 days. Each batch is one SQL statement, so a row is moved exactly once or not at all.</p>
 <ul class="outcomes">
-<li><span class="tag bad">Safety check</span>It refuses to run if the inbox would be cleaned sooner than Kafka forgets its messages (7 days). Otherwise a late redelivery could slip past the duplicate check.</li>
+<li><span class="tag bad">Safety check</span>The inbox must be kept longer than Kafka keeps its messages (7 days), or a late redelivery could slip past the duplicate check. A bad setting stops the <b>service from starting</b>, and if the setting changes later, each archive run <b>throws before moving anything</b> (logged, counted, and an alert after 26 h). See "Why must the inbox be kept longer…" in <a href="#questions">section 13</a>.</li>
+<li><span class="tag warn">Why processed rows wait 30 days</span>They are the duplicate detector's memory. Moving them out the moment the instruction exists would let a redelivery through. See "Why do processed messages stay in the inbox?" in section 13.</li>
 </ul>
 </div>
 
@@ -569,8 +570,44 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>How do you handle event schema changes?</summary>
 <p>Every event carries <code>schemaVersion</code>; version 1 is understood and anything else is rejected as <code>UnsupportedSchemaVersion</code> (saved, not lost). A breaking change gets a new version and a new topic (<code>.v2</code>), so old and new consumers run side by side. Before production I'd add a schema registry so producers can't publish an incompatible schema.</p></details>
 
-<details><summary>Why must the inbox be kept longer than the Kafka topic?</summary>
-<p>The inbox is our duplicate detector. If we deleted inbox rows after 3 days but Kafka kept messages for 7, a redelivered 5-day-old message would look new and create a second instruction. So the inbox keeps 30 days and the topic 7, and the archive job <b>refuses to run</b> if that order is ever reversed (<code>ArchiveFinishedMessagesHandler</code>).</p></details>
+<details><summary>Why must the inbox be kept longer than the Kafka topic, and how is that enforced?</summary>
+<p><b>Why:</b> the inbox is our duplicate detector. Kafka can redeliver a message for as long as it keeps it (7 days here): after a rebalance, an offset reset or a replay. If we deleted inbox rows after 3 days, a redelivered 5-day-old message would look new. So the inbox keeps 30 days and the topic 7.</p>
+<p><b>Enforced in two places</b>, both using <code>ArchiveOptions.InboxRetentionIsSafe =&gt; InboxRetention &gt; ActivationTopicRetention</code> (<code>Application.Models/Configuration/ArchiveOptions.cs:27</code>):</p>
+<ol>
+<li><b>At startup, the service refuses to start.</b> <code>Application.Service/Extensions/ServiceCollectionExtensions.cs:20-24</code> registers <code>.Validate(o =&gt; o.InboxRetentionIsSafe, "Archive:InboxRetention must be longer than Archive:ActivationTopicRetention.").ValidateOnStart()</code>. A bad setting fails at deploy time, loudly, instead of quietly causing a duplicate weeks later.</li>
+<li><b>In every archive run, as defence in depth.</b> <code>ArchiveFinishedMessagesHandler.cs:25</code> checks again and <b>throws before moving anything</b>: not the inbox, not the rejected table, not the outbox. It isn't a silent skip. <code>PollingWorker</code> logs an error, increments <code>worker_failures_total{worker="archive-job"}</code> and tries again a minute later; after 26 hours without a successful run, the <code>ArchiveJobStalled</code> alert fires. The tables just grow until someone fixes it, which is the safe direction: a bigger table is an inconvenience, a duplicate payment is an incident.</li>
+</ol>
+<p><b>The honest limitation:</b> <code>ActivationTopicRetention</code> is a <b>setting we give the service</b>, not something it reads from Kafka. If someone raised the topic's <code>retention.ms</code> to 60 days without updating our setting, neither check would notice. The improvement is to read the topic's real retention at startup with Kafka's admin API and compare against that. <i>"The rule is enforced, but only as good as the number we're told; the next step is to read it from the broker."</i></p></details>
+
+<details><summary>Why do processed messages stay in the inbox? Why not move them out as soon as the instruction is created, like rejected ones?</summary>
+<p><b>The instinct is right in principle:</b> a processed message has reached its verdict, just like a rejected one, and the mechanics already exist. The consumer checks the rejected table before inserting (<code>InboxRepository.cs:27</code>), and the creator has <code>RemoveDuplicateAsync</code> for a redelivery that arrives while the original is being moved.</p>
+<p><b>Why they stay today: processed rows are the duplicate detector's memory.</b> The unique <code>EventId</code> index catches a Kafka redelivery only while the original row exists. Delete it immediately and a redelivery is accepted as new. The second guard (the unique <code>SourceEventId</code> on the instruction) would stop a second instruction, but the message would most likely be <b>rejected as <code>ActiveInstructionExists</code></b>: a <b>false rejection event</b> to the annuity system, and a misleading row in the dead-letter table.</p>
+<p><b>Does the size actually hurt?</b> Less than it looks. The creator polls through <code>IX_InboxMessage_Due</code>, a filtered index on <code>Received</code> rows only, so it never touches processed rows. Each insert does one unique-index lookup, which costs log(n): about 20 steps at a million rows. Size shows up in storage, backups and index maintenance, not in processing speed. Annuity activations are a business event, more like thousands a day than millions an hour.</p>
+<div class="table-wrap"><table>
+<tr><th>Option</th><th>Change</th><th>Inbox holds</th><th>Risk</th></tr>
+<tr><td>A. As now</td><td>none</td><td>30 days of rows</td><td>none; tested</td></tr>
+<tr><td><b>B. Keep rows only as long as Kafka can redeliver</b> (8–10 days)</td><td><b>one setting:</b> <code>Archive:InboxRetention</code></td><td>about a week of rows</td><td>none. The startup check stops anything below the topic retention, and archived rows stay queryable in <code>archive.InboxMessage</code>.</td></tr>
+<tr><td>C. Move processed rows out immediately</td><td>a new table, a migration, a consumer check, race handling, tests</td><td>Received and Failed only</td><td>duplicate detection spans <b>three</b> tables. A unique index can't span tables, so it becomes check-then-insert, with a small race window that needs a backstop.</td></tr>
+</table></div>
+<p><b>Recommendation: B.</b> The table gets light with a one-line change, and duplicate detection stays on one table with a real unique index. <i>"Processed rows are the deduplication window: they live exactly as long as Kafka can redeliver them, and no longer."</i> At genuinely high volume, the next step is monthly table partitioning, where archiving becomes an instant partition switch. C is defensible if you want the inbox to be strictly work in progress. The cost is that the uniqueness guarantee moves from the database to the application.</p></details>
+
+<details><summary>If the volume isn't high, why Kafka? What are the alternatives?</summary>
+<p><b>Volume was never the reason.</b> At this volume a queue, or even a REST call, would cope. Kafka was chosen for what an <i>event</i> needs:</p>
+<ol>
+<li><b>Fan-out:</b> "annuity activated" interests more than payments (client communications, finance, the CRM). Each subscribes with its own consumer group, and the activation system doesn't know or care.</li>
+<li><b>Replay:</b> after a bug fix, the last 7 days can be reprocessed from the topic. A queue deletes a message once it's acknowledged.</li>
+<li><b>Ordering per annuity:</b> the key is <code>annuityId</code>, so one annuity's events stay in order.</li>
+<li><b>Decoupled availability:</b> if we're down, the activation system still publishes; we catch up.</li>
+<li><b>A compacted status topic:</b> a new consumer rebuilds every instruction's latest status without calling our API.</li>
+<li><b>It fits the brief</b> ("once an annuity has been activated" is an event) and how I've built this in production (assumption A8).</li>
+</ol>
+<div class="table-wrap"><table>
+<tr><th>Alternative</th><th>When it would be the better choice</th></tr>
+<tr><td><b>REST POST</b> from the activation system</td><td>One consumer only, and the caller can retry. Simplest, but it ties their availability to ours, with no fan-out or replay. The design supports it anyway: a POST would write to the same inbox and return <code>202 Accepted</code>.</td></tr>
+<tr><td><b>Azure Service Bus / RabbitMQ</b></td><td>Point-to-point work, built-in dead-lettering, less to operate. If the platform is Azure and doesn't already run Kafka, Service Bus is a credible, cheaper choice, and topics with subscriptions give some fan-out. Replay is weaker.</td></tr>
+<tr><td><b>Batch file / change data capture</b></td><td>Legacy integrations. Simple, but slow (hours, not seconds) and harder to make idempotent per record.</td></tr>
+</table></div>
+<p><b>The design doesn't depend on Kafka.</b> The inbox, outbox, state machine and reconciliation are broker-neutral. Kafka sits behind one consumer class (<code>Infrastructure.Kafka/Consumers/ActivationConsumerWorker.cs</code>) and one interface (<code>Domain.Interfaces/IEventPublisher.cs</code>). <i>"I chose Kafka for event semantics, not throughput. If your platform standard is Service Bus, two adapters change and nothing else does."</i></p></details>
 
 <h3>Database</h3>
 <details><summary>Why an EventId on the inbox and a separate Reference? Why not use the annuity id and bank account as the unique key?</summary>
