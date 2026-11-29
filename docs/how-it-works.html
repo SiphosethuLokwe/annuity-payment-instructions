@@ -79,6 +79,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#code-map">Where everything happens: the code map</a></li>
   <li><a href="#assignment">Answering the assignment</a></li>
   <li><a href="#questions">Questions you may be asked, with answers</a></li>
+  <li><a href="#walkthrough">The 15-minute walkthrough: the brief, bullet by bullet</a></li>
 </ol>
 </nav>
 
@@ -451,7 +452,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 
 <!-- ============================================================ -->
 <h2 id="assignment">12. Answering the assignment</h2>
-<p>The full written answer is <code>docs/case-study-response.md</code>. This is the short version, with <b>what you can prove</b> and how.</p>
+<p>The full written answer is <code>docs/case-study-response.md</code>. This is the short version, with <b>what you can prove</b> and how. To <b>present</b> it, with the classes and methods to open for each bullet, use <a href="#walkthrough">section 14</a>.</p>
 
 <h3>The eight things the service must do</h3>
 <div class="table-wrap"><table>
@@ -646,6 +647,87 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 
 <details><summary>How do you know the AI-written code is correct?</summary>
 <p>The same way as any code: tests written first, integration tests on real infrastructure, every scenario run live in the full stack, and my own review. I can explain each decision on this page without the AI; that's the bar I held it to.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="walkthrough">14. The 15-minute walkthrough: the brief, bullet by bullet</h2>
+<p>A run sheet for presenting. Each part of the brief has a time budget, and each bullet has <b>what to say</b> and <b>what to open</b>: the class, the method and the line. Paths are under <code>src/PaymentInstructions.</code> unless they start with <code>src/</code>, <code>tests/</code>, <code>docs/</code> or <code>monitoring/</code>. Line numbers match <code>development</code> today; if they drift, search for the method name.</p>
+
+<div class="note"><b>Before you start (5 minutes before the call):</b>
+<ul>
+<li><code>docker compose up -d</code> and wait for <code>payment-instructions</code> to be <i>healthy</i>; then <code>scripts/reset-data.sh -y</code>.</li>
+<li>Open in the browser: <code>docs/architecture.html</code> (diagrams), Kafka UI (<code>localhost:8085</code>), SSMS on <code>localhost,14333</code>.</li>
+<li>Open these tabs in Visual Studio, in this order: <code>PaymentInstruction.cs</code>, <code>CreateInstructionFromInboxHandler.cs</code>, <code>SubmitDueInstructionsHandler.cs</code>, <code>PaymentServiceClient.cs</code>, <code>ReconcileInstructionsHandler.cs</code>, <code>PaymentInstructionsDbContext.cs</code>, <code>InstructionSql.cs</code>, <code>PaymentServiceRegistration.cs</code>, <code>PaymentInstructionFlowTests.cs</code>.</li>
+<li>Have one terminal ready in the repo folder (Git Bash).</li>
+</ul></div>
+
+<h3>Part 1. Solution design (3 minutes)</h3>
+<div class="table-wrap"><table>
+<tr><th>Brief bullet</th><th>Say</th><th>Open</th></tr>
+<tr><td><b>Component diagram</b></td><td>"Event in, saved to an inbox first. A state machine per instruction in SQL Server. Small background jobs that hand over through the database. An outbox to a compacted topic. Reconciliation for unknown outcomes. A gateway in front of a read-only API."</td><td><code>docs/architecture.html</code> §3, the component diagram</td></tr>
+<tr><td><b>Service boundaries</b></td><td>"This service owns the instruction and its lifecycle, nothing else. Eligibility belongs to the annuity domain; executing payments belongs to the Payment Service. Both are behind interfaces, so the domain never knows about HTTP."</td><td><code>Domain.Interfaces/IAnnuityEligibilityService.cs</code>, <code>IPaymentServiceClient.cs</code>, <code>IEventPublisher.cs</code></td></tr>
+<tr><td><b>API / interface design</b></td><td>"One way in: a versioned Kafka event (no POST). Two ways out: a compacted status topic (push) and three read-only GETs behind the gateway (pull)."</td><td><code>Application.Events/V1/Consumed/AnnuityActivatedV1.cs</code>, <code>Application.Events/V1/Produced/PaymentInstructionStatusChangedV1.cs</code>, <code>Presentation.Api/Endpoints/StatusEndpoints.cs:20-22</code></td></tr>
+<tr><td><b>Data model</b></td><td>"Inbox, rejected (dead-letter), instruction, audit, outbox, archive. The database enforces the rules that matter: one instruction per event, one <i>active</i> instruction per annuity, a unique reference, and a row version."</td><td><code>Infrastructure.Persistence/Mappings/PaymentInstructionConfiguration.cs:48</code> (RowVersion), <code>:63</code> (unique Reference), <code>:67-70</code> (<code>UX_PaymentInstruction_ActivePerAnnuity</code>); <code>docs/architecture.html</code> §5 (ER diagram)</td></tr>
+<tr><td><b>Integration pattern</b></td><td>"Inbox, then state machine, then transactional outbox. The inbox save happens before the Kafka offset is stored. The audit row and the event are written in the same save as the status change."</td><td><code>Infrastructure.Kafka/Consumers/ActivationConsumerWorker.cs:92</code> <code>SaveToInboxThenStoreOffsetAsync</code>; <code>Infrastructure.Persistence/Context/PaymentInstructionsDbContext.cs:35</code> <code>SaveChangesAsync</code> &rarr; <code>:73</code> <code>AddAuditAndOutboxRows</code></td></tr>
+<tr><td><b>How state is managed</b></td><td>"The instruction owns its status. Every method checks where it's allowed to come from, moves it, bumps the version and records the transition. An invalid jump throws."</td><td><code>Domain.Entities/PaymentInstruction.cs:235</code> <code>EnsureStatus</code>, <code>:243</code> <code>MoveTo</code>; <code>docs/architecture.html</code> §6 (state diagram)</td></tr>
+<tr><td><b>Retries, timeouts, failures</b></td><td>"A 5-second timeout per attempt and a circuit breaker. The only in-process retry is on GETs; the POST is never retried in memory. Business retries are on the row, with exponential backoff, limits and ManualReview."</td><td><code>Application.Thirdparty.PaymentApi/Extensions/PaymentServiceRegistration.cs:42</code> (retry, GET only), <code>:54</code> (breaker), <code>:72</code> (timeout); <code>Application.Helpers/RetryBackoff.cs:12</code> <code>DelayFor</code></td></tr>
+</table></div>
+
+<h3>Part 2. Working code (4 minutes)</h3>
+<div class="table-wrap"><table>
+<tr><th>Brief bullet</th><th>Say</th><th>Open</th></tr>
+<tr><td><b>Creation of a payment instruction</b></td><td>"The creator claims inbox rows, validates, checks eligibility, then creates the instruction with a reference from a SQL sequence, in one save with the audit row, the outbox event and the inbox row marked Processed."</td><td><code>Application.Service/Handlers/CreateInstructionFromInboxHandler.cs:40</code> <code>CreateInstructionsFromInboxAsync</code> &rarr; <code>:108</code> <code>ValidateAndCreateInstructionAsync</code> &rarr; <code>:180</code> <code>SaveNewInstructionAsync</code>; <code>Domain.Entities/PaymentInstruction.cs:71</code> <code>Create</code></td></tr>
+<tr><td><b>Validation</b></td><td>"FluentValidation on the stored payload: id formats, amount above zero with two decimals, frequency, day 1–28, schema version. A bad message isn't lost: it moves to the dead-letter table with the field named, and a rejection event goes out."</td><td><code>Application.Validators/V1/AnnuityActivatedV1Validator.cs</code> (rules from <code>:22</code>); <code>CreateInstructionFromInboxHandler.cs:219</code> <code>RejectInboxMessageAsync</code> &rarr; <code>Domain.Entities/InboxMessage.cs:79</code> <code>Reject</code></td></tr>
+<tr><td><b>Persistence</b></td><td>"EF Core 10 on SQL Server, with migrations. Repositories only stage changes; the unit of work commits. Work is claimed with <code>UPDLOCK, READPAST</code>, in raw SQL because EF can't express those hints; every value is a parameter."</td><td><code>Infrastructure.Persistence/UnitOfWork/PaymentInstructionsUnitOfWork.cs:11</code> <code>ExecuteInTransactionAsync</code>; <code>Infrastructure.Persistence/Sql/InstructionSql.cs:19</code> <code>LockDueForSubmission</code></td></tr>
+<tr><td><b>Mock Payment Service</b></td><td>"A separate ASP.NET app with its own token check. It keeps a ledger keyed by the idempotency key, and fault modes I can queue, including <i>process-then-timeout</i>: it records the payment, then answers too late."</td><td><code>src/MockPaymentService/Payments/PaymentSubmissionService.cs:14</code> <code>SubmitAsync</code> (and <code>:57</code>, <code>ProcessThenTimeout</code>); <code>src/MockPaymentService/Payments/PaymentLedger.cs:17</code> <code>LockAsync</code>; <code>src/MockPaymentService/Behaviour/BehaviourMode.cs</code></td></tr>
+<tr><td><b>Payment status handling</b></td><td>"One client classifies every response into four outcomes; the worker maps each one to a state change. Reconciliation maps the status lookup the same way."</td><td><code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs:27</code> <code>SubmitAsync</code>, <code>:133</code> <code>ClassifySubmissionAsync</code>; <code>SubmitDueInstructionsHandler.cs:97-111</code> (the <code>switch</code>); <code>ReconcileInstructionsHandler.cs:103-115</code></td></tr>
+<tr><td><b>Failure handling</b></td><td>"Transient: back to Pending with backoff, ManualReview at the limit. Unknown: never resent, checked. Crash mid-call: the lease expires and reconciliation asks. Eligibility down: the row stays, then Failed."</td><td><code>PaymentInstruction.cs:146</code> <code>MarkSubmissionTransientFailure</code> (the limit check), <code>:164</code> <code>MarkOutcomeUnknown</code>, <code>:178</code> <code>MarkLeaseExpired</code>; <code>CreateInstructionFromInboxHandler.cs:242</code> <code>ScheduleRetryOrFailAsync</code></td></tr>
+<tr><td><b>Automated tests</b></td><td>"338 tests: unit tests on every transition, integration tests on a real SQL Server container (locking and filtered indexes only behave correctly there), and end-to-end tests against the real mock."</td><td><code>tests/PaymentInstructions.IntegrationTests/EndToEnd/PaymentInstructionFlowTests.cs:28</code>; <code>tests/PaymentInstructions.UnitTests/Domain.Entities/</code>; run <code>dotnet test tests/PaymentInstructions.UnitTests</code> (7 s)</td></tr>
+<tr><td><b>Language choice</b></td><td>"I used .NET because I build and support it in production and can defend every line. The patterns are framework-neutral; the design doc maps each choice to Spring: Spring Kafka, Resilience4j, JPA <code>@Version</code>, Flyway."</td><td><code>docs/architecture.html</code> §13</td></tr>
+</table></div>
+
+<h3>Part 3. The P-12345 problem (4 minutes, the core of the interview)</h3>
+<p>Follow one instruction through the code, in order. Then show it live.</p>
+<div class="table-wrap"><table>
+<tr><th>Step</th><th>Say</th><th>Open</th></tr>
+<tr><td>1. Claim</td><td>"Before any call, the row is committed as Submitting, attempt 1, with a 30-second lease."</td><td><code>SubmitDueInstructionsHandler.cs:62</code> <code>ClaimPendingInstructionsAsync</code> &rarr; <code>PaymentInstruction.cs:112</code> <code>ClaimForSubmission</code></td></tr>
+<tr><td>2. Send</td><td>"The reference is the idempotency key, on every attempt."</td><td><code>PaymentServiceClient.cs:45</code> (the <code>Idempotency-Key</code> header)</td></tr>
+<tr><td>3. Timeout</td><td>"No answer in 5 seconds: Polly throws, and we classify it as Unknown, not Failed."</td><td><code>PaymentServiceClient.cs:84</code> (<code>catch (TimeoutRejectedException)</code>)</td></tr>
+<tr><td>4. Record, don't resend</td><td>"Unknown is saved with a next-check time. Nothing is resent here."</td><td><code>SubmitDueInstructionsHandler.cs:111-112</code> &rarr; <code>PaymentInstruction.cs:164</code> <code>MarkOutcomeUnknown</code></td></tr>
+<tr><td>5. Ask</td><td>"The reconciliation worker claims Unknown rows and expired leases, and asks the Payment Service by reference."</td><td><code>InstructionSql.cs:25</code> <code>LockDueForReconciliation</code>; <code>ReconcileInstructionsHandler.cs:96</code> <code>CheckStatusWithPaymentServiceAsync</code></td></tr>
+<tr><td>6. Resolve</td><td>"Paid: Succeeded. Never received: Pending, resent with the same key. Still unclear: check later, up to a limit."</td><td><code>ReconcileInstructionsHandler.cs:103-115</code>; <code>PaymentInstruction.cs:121</code> <code>MarkSucceeded</code>, <code>:188</code> <code>MarkNotReceivedByPaymentService</code></td></tr>
+<tr><td>7. Prove it</td><td>"This test runs it on a real SQL Server and the real mock, and asserts one request, one execution, status Succeeded."</td><td><code>PaymentInstructionFlowTests.cs:28</code> <code>P12345_ProcessedButTimedOut_IsCheckedNotResentAndEndsSucceededWithExactlyOnePayment</code> (assertions at <code>:47-56</code>)</td></tr>
+</table></div>
+<div class="table-wrap"><table>
+<tr><th>Risk</th><th>One-line answer</th><th>Point at</th></tr>
+<tr><td><b>Duplicate payment</b></td><td>"Same key on every attempt; we ask before resending; the database allows one instruction per event and one active per annuity; claims stop two workers taking the same row."</td><td><code>PaymentServiceClient.cs:45</code>; <code>PaymentInstructionConfiguration.cs:63-70</code>; <code>InstructionSql.cs:19</code></td></tr>
+<tr><td><b>Lost payment</b></td><td>"Saved to the inbox before the offset is stored; the instruction is committed before the call; an expired lease is recovered by reconciliation; events go through the outbox."</td><td><code>ActivationConsumerWorker.cs:92</code>; <code>PaymentInstruction.cs:175</code> <code>IsLeaseExpired</code>; <code>PublishOutboxHandler.cs:25</code></td></tr>
+<tr><td><b>Inconsistent state</b></td><td>"One state machine; status, audit and event in one transaction; the row version refuses stale writes."</td><td><code>PaymentInstruction.cs:235-243</code>; <code>PaymentInstructionsDbContext.cs:35</code>; <code>PaymentInstructionConfiguration.cs:48</code></td></tr>
+<tr><td><b>Endless retries</b></td><td>"Attempt counters on the row, capped backoff with jitter, a circuit breaker, then ManualReview and an alert."</td><td><code>PaymentInstruction.cs:146</code> (limit); <code>RetryBackoff.cs:12</code>; <code>monitoring/prometheus/alerts.yml:4</code> (<code>PaymentInstructionInManualReview</code>)</td></tr>
+</table></div>
+<p><b>Live (90 seconds):</b> <code>scripts/mock-behaviour.sh process-then-timeout</code> &rarr; <code>scripts/publish-activation.sh</code> &rarr; <code>scripts/show-data.sh</code> (Unknown, then Succeeded about 10 s later) &rarr; <code>scripts/mock-behaviour.sh payments</code> (<b>one</b> execution). In SSMS, <code>vw_PaymentInstructionAudit</code> shows Pending &rarr; Submitting &rarr; Unknown &rarr; Succeeded.</p>
+
+<h3>Part 4. Production readiness (2.5 minutes)</h3>
+<div class="table-wrap"><table>
+<tr><th>Brief bullet</th><th>Say</th><th>Open</th></tr>
+<tr><td><b>Logging</b></td><td>"Serilog, structured JSON. Every line has references (trace id, event id, instruction reference, attempt, version), never client data."</td><td><code>Presentation.Api/Program.cs:58</code> <code>UseSerilogRequestLogging</code>; a typical line: <code>SubmitDueInstructionsHandler.cs:92</code></td></tr>
+<tr><td><b>Metrics</b></td><td>"Prometheus: statuses, outcomes, the oldest Unknown, Payment Service latency, circuit state, outbox age, worker failures. Failure series start at zero, so alerts work from the first failure."</td><td><code>Domain.Observability/Metrics/MetricNames.cs</code>; <code>Infrastructure.Observability/Metrics/PrometheusPaymentInstructionMetrics.cs</code>; <code>Program.cs:65</code> <code>MapMetrics</code></td></tr>
+<tr><td><b>Tracing</b></td><td>"OpenTelemetry for HTTP, SQL and each worker run. The trace id is saved on every audit row, so a database record leads straight to its trace."</td><td><code>Presentation.Api/Dependencies/TracingRegistration.cs:16</code>; <code>Application.BackgroundJobs/WorkerTelemetry.cs</code>; <code>PaymentInstructionsDbContext.cs:75</code> (the trace id on the audit)</td></tr>
+<tr><td><b>Alerting</b></td><td>"Eight rules, each one tested with promtool, each one saying where to look."</td><td><code>monitoring/prometheus/alerts.yml</code>; <code>monitoring/prometheus/tests/alerts_test.yml</code></td></tr>
+<tr><td><b>Health monitoring</b></td><td>"Liveness (the process is up) and readiness (SQL Server and Kafka reachable), internal only, used by the container health check and Kubernetes probes."</td><td><code>Presentation.Api/Endpoints/HealthEndpoints.cs:11</code>; <code>Infrastructure.Kafka/HealthChecks/KafkaHealthCheck.cs:11</code></td></tr>
+<tr><td><b>Sensitive information</b></td><td>"No secret in config: Vault, resolved at start-up, one token per app. Client-credentials tokens, cached and refreshed early. A gateway, plus the service re-checking the token. Kafka users with least-privilege ACLs. A SQL login that can't change the schema."</td><td><code>Program.cs:41</code> <code>ResolveVaultReferencesAsync</code>; <code>Application.Authentication/Clients/ClientCredentialsTokenProvider.cs:34</code>; <code>src/Gateway/Security/SecuritySetup.cs</code>; <code>deploy/kafka/init-topics.sh</code></td></tr>
+<tr><td><b>02:00</b></td><td>"What's stuck (status counts, ManualReview list); since when (audit timestamps); is it them (Payment Service errors, latency, circuit) or us (worker failures, readiness, lag); one reference to its audit, its trace id and its exact run; the original message; the deploy version. All by reference; no client data."</td><td>Section 13, "It's 02:00…"; Prometheus <code>localhost:9090</code>; Jaeger <code>localhost:16686</code></td></tr>
+</table></div>
+
+<h3>Part 5. Engineering judgement (1.5 minutes)</h3>
+<div class="table-wrap"><table>
+<tr><th>Brief bullet</th><th>Say</th></tr>
+<tr><td><b>Deliberately simplified</b></td><td>"One process for everything; a stubbed eligibility service; an in-memory mock; Vault in dev mode; no TLS inside Docker; polling instead of webhooks; one Kafka broker."</td></tr>
+<tr><td><b>Before production</b></td><td>"TLS and mTLS everywhere; Vault HA with rotation; the real eligibility API with a contract test; an operator screen for ManualReview; reconciliation against the daily settlement file; a schema registry; CI; SQL retry-on-failure."</td></tr>
+<tr><td><b>Technical debt</b></td><td>"Eligibility is checked only at creation, not before submission; no operator UI; no CI, and the integration suite takes about 9 minutes; no amend or cancel flow; payment day 1–28; a polling status gauge."</td></tr>
+<tr><td><b>Tenfold</b></td><td>"Split the workers out and scale them (the claims already allow it); more topic partitions; partition the inbox and outbox monthly and add a read replica; webhooks instead of polling; cache eligibility."</td></tr>
+</table></div>
+
+<div class="note"><b>Timing:</b> 3 + 4 + 4 + 2.5 + 1.5 = 15 minutes. If you're short of time, keep Part 3 whole and trim Part 2. If they interrupt with questions, the answers are in section 13.</div>
 
 <footer>Payment instruction service: how it works. Matches the code on <code>development</code>.</footer>
 </main>
