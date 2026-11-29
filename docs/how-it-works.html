@@ -55,6 +55,9 @@ details { background: var(--surface); border: 1px solid var(--line); border-radi
 details[open] { padding-bottom: 10px; }
 summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
 details p, details ul { margin: 6px 0; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 0.86rem; line-height: 1.45; }
+.src { color: var(--muted); font-size: 0.88rem; margin: 4px 0 2px; }
+td pre { margin: 0; font-size: 0.8rem; }
 footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </style>
 </head>
@@ -80,6 +83,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#assignment">Answering the assignment</a></li>
   <li><a href="#questions">Questions you may be asked, with answers</a></li>
   <li><a href="#walkthrough">The 15-minute walkthrough: the brief, bullet by bullet</a></li>
+  <li><a href="#payloads">What every message looks like</a></li>
 </ol>
 </nav>
 
@@ -765,6 +769,187 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 </table></div>
 
 <div class="note"><b>Timing:</b> 3 + 4 + 4 + 2.5 + 1.5 = 15 minutes. If you're short of time, keep Part 3 whole and trim Part 2. If they interrupt with questions, the answers are in section 13.</div>
+
+<!-- ============================================================ -->
+<h2 id="payloads">15. What every message looks like</h2>
+<p>Every payload in the system, following one instruction (P-12345, R18,500) from start to finish. The field names and values are taken from the contract classes named under each heading. JSON uses camelCase. The ids are examples.</p>
+
+<h3>1. In: "annuity activated" (Kafka <code>annuities.activated.v1</code>)</h3>
+<p class="src">Published by the annuity system. Contract: <code>Application.Events/V1/Consumed/AnnuityActivatedV1.cs</code>. Rules: <code>Application.Validators/V1/AnnuityActivatedV1Validator.cs</code>.</p>
+<pre>Key:   ANN-100245                       &larr; the annuity id, so one annuity's events stay in order
+Value:
+{
+  "eventId": "0193a6f2-7c1e-7a52-9d43-1f2b8c6d0e11",   &larr; unique per message; the inbox's duplicate key
+  "eventType": "AnnuityActivated",
+  "schemaVersion": 1,                                   &larr; anything else is rejected: UnsupportedSchemaVersion
+  "occurredAt": "2026-11-30T08:00:00Z",
+  "annuityId": "ANN-100245",                            &larr; ANN- followed by digits
+  "clientId": "C-78456",                                &larr; C- followed by digits
+  "paymentAmount": 18500.00,                            &larr; &gt; 0, at most 2 decimals
+  "paymentFrequency": "MONTHLY",                        &larr; MONTHLY | QUARTERLY | ANNUALLY
+  "paymentDay": 25,                                     &larr; 1 to 28
+  "bankAccountId": "BA-4598"                            &larr; a reference, never an account number
+}</pre>
+<p>Saved untouched as <code>InboxMessage.Payload</code>, with <code>EventId</code>, <code>Topic</code>, <code>Partition</code> and <code>Offset</code> beside it, and status <b>Received</b>. Even a payload that isn't JSON is saved; its duplicate key is then (topic, partition, offset).</p>
+
+<h3>2. Out: the payment request (<code>POST /payments</code> to the Payment Service)</h3>
+<p class="src">Built by <code>Application.Service/Mappers/PaymentSubmissionMapper.cs</code>; sent by <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>; contract <code>Models/PaymentServiceContracts.cs</code> (<code>SubmitPaymentRequest</code>).</p>
+<pre>POST /payments
+Authorization: Bearer eyJhbGciOi...          &larr; our client-credentials token from Keycloak (BearerTokenHandler)
+Idempotency-Key: P-12345                     &larr; the same on every attempt for this instruction
+Content-Type: application/json
+
+{
+  "reference": "P-12345",
+  "annuityId": "ANN-100245",
+  "amount": 18500.00,
+  "currency": "ZAR",
+  "frequency": "MONTHLY",
+  "paymentDay": 25,
+  "bankAccountId": "BA-4598"
+}</pre>
+<p>The client id isn't sent: the Payment Service doesn't need it to pay, so it never leaves our system.</p>
+
+<h3>3. Back: what the Payment Service can answer, and what we do</h3>
+<p class="src">Mock: <code>src/MockPaymentService/Payments/PaymentEndpoints.cs</code>, <code>SubmitPaymentResponse.cs</code>. Our classification: <code>PaymentServiceClient.ClassifySubmissionAsync</code>.</p>
+<div class="table-wrap"><table>
+<tr><th>Answer</th><th>Body</th><th>We record</th></tr>
+<tr><td><code>200 OK</code></td><td><pre>{ "paymentId": "PAY-1", "reference": "P-12345",
+  "status": "Succeeded", "reasonCode": null }</pre></td><td class="ok"><b>Succeeded</b>, <code>ExternalPaymentId = PAY-1</code></td></tr>
+<tr><td><code>200 OK</code> + header <code>Idempotent-Replayed: true</code></td><td>Same body as the original. The key was seen before, so <b>nothing was paid again</b>.</td><td class="ok"><b>Succeeded</b></td></tr>
+<tr><td><code>422</code> business rejection</td><td><pre>{ "paymentId": null, "reference": "P-12345",
+  "status": "Rejected", "reasonCode": "INVALID_BANK_ACCOUNT" }</pre></td><td class="bad"><b>Failed</b>, <code>LastErrorCode = INVALID_BANK_ACCOUNT</code> (not retried)</td></tr>
+<tr><td><code>422</code> key reused with a different body</td><td><pre>{ "reference": "P-12345", "status": "Rejected",
+  "reasonCode": "IDEMPOTENCY_KEY_REUSED" }</pre></td><td class="warn"><b>Unknown</b> (<code>IDEMPOTENCY_KEY_REUSED</code>): something is already under that key, so we ask instead of guessing</td></tr>
+<tr><td><code>503</code></td><td><pre>{ "type": "...", "title": "The payment service is temporarily unavailable.",
+  "status": 503 }</pre></td><td class="warn">Back to <b>Pending</b> with backoff</td></tr>
+<tr><td><code>401</code> / <code>403</code></td><td>no body (token missing, expired, or wrong scope)</td><td class="warn">Back to <b>Pending</b>: it was refused at the door, so nothing was paid</td></tr>
+<tr><td><code>400</code></td><td>ProblemDetails: <code>Idempotency-Key</code> header missing, or a validation problem</td><td class="bad"><b>Failed</b>: a bug on our side that a retry won't fix</td></tr>
+<tr><td><b>No answer in 5 s</b></td><td>&ndash;</td><td class="warn"><b>Unknown</b> (<code>TIMEOUT</code>): never resent; reconciliation asks</td></tr>
+<tr><td>Connection refused / dropped after sending</td><td>&ndash;</td><td>Refused: <b>Pending</b> (<code>CONNECTION_REFUSED</code>). Dropped: <b>Unknown</b> (<code>CONNECTION_DROPPED</code>).</td></tr>
+</table></div>
+
+<h3>4. Out: "what happened to P-12345?" (<code>GET /payments/P-12345</code>)</h3>
+<p class="src">Sent by <code>PaymentServiceClient.GetStatusAsync</code> from the reconciliation worker. Mock: <code>PaymentStatusResponse.cs</code>.</p>
+<pre>GET /payments/P-12345
+Authorization: Bearer eyJhbGciOi...
+
+200 OK
+{ "paymentId": "PAY-1", "reference": "P-12345", "status": "Succeeded", "reasonCode": null }
+                                                         &uarr; or "Failed", with a reasonCode
+404 Not Found                                            &larr; it never received P-12345</pre>
+<div class="table-wrap"><table>
+<tr><th>Answer</th><th>We record</th></tr>
+<tr><td><code>200</code> Succeeded</td><td class="ok"><b>Succeeded</b> (the P-12345 case: paid, only the first answer was lost)</td></tr>
+<tr><td><code>200</code> Failed</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td><code>404</code></td><td class="warn"><b>Pending</b>: resent with the <b>same</b> <code>Idempotency-Key</code></td></tr>
+<tr><td>Timeout, 5xx, circuit open</td><td class="warn">Stays <b>Unknown</b>; checked again later (up to 10 times)</td></tr>
+</table></div>
+
+<h3>5. Out: status changes (Kafka <code>annuities.payment-instruction-status.v1</code>, compacted)</h3>
+<p class="src">Contract: <code>Application.Events/V1/Produced/PaymentInstructionStatusChangedV1.cs</code>. Written by <code>OutboxMessageFactory.StatusChanged</code> in the same save as the change; published by <code>KafkaEventPublisher</code>.</p>
+<pre>Key:     0193a6f2-9b40-7c11-8e2a-4d5f6a7b8c90        &larr; the instruction id: same partition, so in order
+Headers: eventId   = 0193a6f3-1d22-7f00-a1b2-c3d4e5f6a7b8
+         eventType = PaymentInstructionStatusChanged
+Value:
+{
+  "eventId": "0193a6f3-1d22-7f00-a1b2-c3d4e5f6a7b8",   &larr; a new id for every event: consumers can drop repeats
+  "eventType": "PaymentInstructionStatusChanged",
+  "schemaVersion": 1,
+  "occurredAt": "2026-11-30T08:00:16.214Z",
+  "instructionId": "0193a6f2-9b40-7c11-8e2a-4d5f6a7b8c90",
+  "reference": "P-12345",
+  "annuityId": "ANN-100245",
+  "status": "Succeeded",
+  "previousStatus": "Unknown",
+  "statusVersion": 4                                  &larr; ignore anything older than what you have
+}</pre>
+<p>For P-12345 the topic receives four events, in this order:</p>
+<div class="table-wrap"><table>
+<tr><th>statusVersion</th><th>previousStatus</th><th>status</th><th>Written by</th></tr>
+<tr><td>1</td><td><code>null</code></td><td>Pending</td><td>instruction-creator</td></tr>
+<tr><td>2</td><td>Pending</td><td>Submitting</td><td>submission-worker</td></tr>
+<tr><td>3</td><td>Submitting</td><td>Unknown</td><td>submission-worker (the timeout)</td></tr>
+<tr><td>4</td><td>Unknown</td><td>Succeeded</td><td>reconciliation-worker</td></tr>
+</table></div>
+<p>No amount, client id or bank account goes on this topic. Consumers that need the details call the API with a token.</p>
+
+<h3>6. Out: rejections (Kafka <code>annuities.payment-instruction-rejections.v1</code>)</h3>
+<p class="src">Contract: <code>Application.Events/V1/Produced/PaymentInstructionRejectedV1.cs</code>. Written by <code>OutboxMessageFactory.Rejected</code> from the new <code>RejectedInboxMessage</code> row.</p>
+<pre>Key:   ANN-200001                    &larr; the annuity id (or the event id if there is no readable annuity id)
+Value:
+{
+  "eventId": "0193a6f4-0a11-7b22-9c33-4d44e5f6a7b8",
+  "eventType": "PaymentInstructionRejected",
+  "schemaVersion": 1,
+  "occurredAt": "2026-11-30T08:05:02.481Z",
+  "sourceEventId": "0193a6f3-ffee-7d00-8a11-223344556677",   &larr; the activation it answers (null if unreadable)
+  "annuityId": "ANN-200001",
+  "reasonCode": "NotEligible",        &larr; MalformedPayload | InvalidPayload | UnsupportedSchemaVersion |
+                                         NotEligible | AnnuityNotFound | ActiveInstructionExists
+  "reason": "Annuity is suspended."   &larr; at most 500 characters
+}</pre>
+
+<h3>7. The status API (through the gateway on <code>localhost:8080</code>)</h3>
+<p class="src">Endpoints: <code>Presentation.Api/Endpoints/StatusEndpoints.cs</code>. Shapes: <code>Domain.Models/Queries/PaymentInstructionView.cs</code>, <code>StatusHistoryEntry.cs</code>. Each call needs a bearer token with scope <code>payment-instructions.read</code> (<code>scripts/get-token.sh</code>).</p>
+<pre>GET /api/v1/payment-instructions/0193a6f2-9b40-7c11-8e2a-4d5f6a7b8c90
+Authorization: Bearer eyJhbGciOi...
+
+200 OK
+{
+  "id": "0193a6f2-9b40-7c11-8e2a-4d5f6a7b8c90",
+  "reference": "P-12345",
+  "annuityId": "ANN-100245",
+  "status": "Succeeded",
+  "statusVersion": 4,
+  "amount": 18500.00,
+  "currency": "ZAR",
+  "frequency": "MONTHLY",
+  "paymentDay": 25,
+  "submissionAttempts": 1,            &larr; sent once: the timeout was checked, not resent
+  "reconciliationAttempts": 0,        &larr; counts only inconclusive checks; this one found the answer first time
+  "externalPaymentId": "PAY-1",
+  "lastErrorCode": null,
+  "createdAtUtc": "2026-11-30T08:00:01.102Z",
+  "updatedAtUtc": "2026-11-30T08:00:16.214Z"
+}</pre>
+<pre>GET /api/v1/payment-instructions/0193a6f2-9b40-7c11-8e2a-4d5f6a7b8c90/history
+
+200 OK
+[
+  { "fromStatus": null,         "toStatus": "Pending",    "statusVersion": 1,
+    "reason": "Created from activation event",                    "actor": "instruction-creator",
+    "traceId": "4bf92f35...", "occurredAtUtc": "..." },
+  { "fromStatus": "Pending",    "toStatus": "Submitting", "statusVersion": 2,
+    "reason": "Submission attempt 1",                             "actor": "submission-worker",
+    "traceId": "9a0c11e2...", "occurredAtUtc": "..." },
+  { "fromStatus": "Submitting", "toStatus": "Unknown",    "statusVersion": 3,
+    "reason": "Outcome unknown, status check scheduled: TIMEOUT", "actor": "submission-worker",
+    "traceId": "9a0c11e2...", "occurredAtUtc": "..." },
+  { "fromStatus": "Unknown",    "toStatus": "Succeeded",  "statusVersion": 4,
+    "reason": "Payment Service confirmed the payment",            "actor": "reconciliation-worker",
+    "traceId": "c7d1e5a0...", "occurredAtUtc": "..." }
+]</pre>
+<p>The <code>traceId</code> on each row opens that exact run in Jaeger. <code>GET /api/v1/payment-instructions?annuityId=ANN-100245</code> returns an array of the same shape as the single GET. Errors use RFC 7807 ProblemDetails:</p>
+<pre>404 Not Found
+{ "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title": "Payment instruction not found.",
+  "status": 404, "detail": "No payment instruction with id 0193a6f2-...." }
+
+401 Unauthorized   &larr; no token, an expired token, or the wrong audience (refused at the gateway)
+403 Forbidden      &larr; a valid token without the payment-instructions.read scope</pre>
+
+<h3>8. The mock's admin endpoints (demo only)</h3>
+<p class="src"><code>src/MockPaymentService/Behaviour/AdminEndpoints.cs</code>, <code>AdminPaymentView.cs</code>; driven by <code>scripts/mock-behaviour.sh</code>.</p>
+<pre>POST /admin/behaviour   { "mode": "process-then-timeout", "count": 1 }
+     modes: success | reject | unavailable | slow | process-then-timeout | status-unavailable
+
+GET /admin/payments
+[
+  { "idempotencyKey": "P-12345", "reference": "P-12345", "paymentId": "PAY-1",
+    "status": "Succeeded", "reasonCode": null,
+    "requestsReceived": 1,      &larr; how many POSTs arrived with this key
+    "executions": 1 }           &larr; how many times it actually paid: the number that proves "exactly once"
+]</pre>
 
 <footer>Payment instruction service: how it works. Matches the code on <code>development</code>.</footer>
 </main>

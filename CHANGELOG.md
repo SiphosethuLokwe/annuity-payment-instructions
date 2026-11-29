@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
 
 ### Added
+- `docs/how-it-works.html` section 15: every payload in the system (activation event, payment request and each possible response, status lookup, status and rejection events, status API and errors, mock admin), following P-12345 end to end, taken from the contract classes.
 - `docs/how-it-works.html`: how the inbox-retention rule is enforced (startup validation and a check in every archive run, and its limitation), why processed messages stay in the inbox with three options and a recommendation, and why Kafka was chosen over a REST call, Service Bus or a batch file.
 - `docs/how-it-works.html` section 14: a timed 15-minute walkthrough of the brief, bullet by bullet, with what to say and the class, method and line to open for each, plus a pre-call checklist.
 - `docs/how-it-works.html`: a question and answer on why the inbox is keyed on `EventId` and instructions carry a separate `Reference`, rather than a natural key of annuity id and bank account.
