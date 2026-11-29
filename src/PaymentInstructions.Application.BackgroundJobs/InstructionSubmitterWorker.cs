@@ -5,10 +5,10 @@ using PaymentInstructions.Domain.Observability.Metrics;
 
 namespace PaymentInstructions.Application.BackgroundJobs;
 
-internal sealed class SubmissionWorker(IServiceScopeFactory scopeFactory, IPaymentInstructionMetrics metrics, TimeProvider timeProvider, ILogger<SubmissionWorker> logger)
+internal sealed class InstructionSubmitterWorker(IServiceScopeFactory scopeFactory, IPaymentInstructionMetrics metrics, TimeProvider timeProvider, ILogger<InstructionSubmitterWorker> logger)
     : PollingWorker(scopeFactory, metrics, timeProvider, logger)
 {
-    protected override string WorkerName => WorkerNames.SubmissionWorker;
+    protected override string WorkerName => WorkerNames.InstructionSubmitter;
 
     protected override Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken) =>
         services.GetRequiredService<SubmitDueInstructionsHandler>().SubmitPendingInstructionsAsync(cancellationToken);

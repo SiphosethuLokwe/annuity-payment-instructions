@@ -40,7 +40,7 @@ These came from me, often as corrections to the AI's first proposal:
 
 ## What I can explain without the AI
 
-- Why a timeout becomes `Unknown`, and why only the reconciliation worker may turn it back into `Pending`.
+- Why a timeout becomes `Unknown`, and why only the instruction reconciler may turn it back into `Pending`.
 - Why the reference is the idempotency key on every attempt, and why POST is never retried in-process.
 - How `UPDLOCK, READPAST` and the row version stop two workers sending one instruction.
 - Why the inbox retention must be longer than the Kafka topic retention.

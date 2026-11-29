@@ -6,8 +6,8 @@ public static class WorkerNames
 {
     public const string ActivationConsumer = "activation-consumer";
     public const string InstructionCreator = "instruction-creator";
-    public const string SubmissionWorker = "submission-worker";
-    public const string ReconciliationWorker = "reconciliation-worker";
+    public const string InstructionSubmitter = "instruction-submitter";
+    public const string InstructionReconciler = "instruction-reconciler";
     public const string OutboxPublisher = "outbox-publisher";
     public const string ArchiveJob = "archive-job";
 }

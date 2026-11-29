@@ -27,7 +27,7 @@ public sealed class ReconcileInstructionsHandler(
     IPaymentInstructionMetrics metrics,
     ILogger<ReconcileInstructionsHandler> logger)
 {
-    private const string Actor = WorkerNames.ReconciliationWorker;
+    private const string Actor = WorkerNames.InstructionReconciler;
 
     private readonly ProcessingOptions _options = options.Value;
 

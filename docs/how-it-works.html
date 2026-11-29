@@ -147,7 +147,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </div>
 
 <div class="card">
-<h3>Job 3: Submission worker</h3>
+<h3>Job 3: Instruction submitter</h3>
 <p><b>Woken by:</b> its timer, every second. Looks for <b>Pending</b> instructions that are due.<br>
 <b>Does:</b> marks the instruction <b>Submitting</b> (with a 30-second lease, see <a href="#concurrency">section 8</a>) and saves that <i>before</i> calling anything. Then it sends the instruction to the Payment Service, with the reference as the <code>Idempotency-Key</code>.</p>
 <ul class="outcomes">
@@ -159,7 +159,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </div>
 
 <div class="card">
-<h3>Job 4: Reconciliation worker</h3>
+<h3>Job 4: Instruction reconciler</h3>
 <p><b>Woken by:</b> its timer, every second. Looks for <b>Unknown</b> instructions that are due, plus <b>Submitting</b> ones whose lease has run out (the worker that took them must have died).<br>
 <b>Does:</b> asks the Payment Service "what happened to reference P-12345?" (a safe read; it pays nothing).</p>
 <ul class="outcomes">
@@ -400,7 +400,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <div class="card"><h3>Reconciliation ("ask before acting")</h3>
 <p><b>What:</b> for Unknown rows and expired leases, <code>GET /payments/{reference}</code>, then act on the answer.<br>
 <b>Why:</b> after a timeout only the Payment Service knows the truth. Asking turns "unknown" into a fact without risking a second payment.<br>
-<b>Where:</b> <code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code>, <code>Application.BackgroundJobs/ReconciliationWorker.cs</code>.<br>
+<b>Where:</b> <code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code>, <code>Application.BackgroundJobs/InstructionReconcilerWorker.cs</code>.<br>
 <b>Not chosen:</b> resending on timeout (a duplicate), marking it Failed (a false failure, and probably a second instruction later), or waiting for a person every time (slow; people are the last resort).</p></div>
 
 <div class="card"><h3>Exponential backoff with jitter</h3>
@@ -433,9 +433,9 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td>5a. Instruction created</td><td>Instruction creator</td><td><code>PaymentInstruction.Create</code>, reference from <code>ReferenceGenerator</code></td><td><code>Domain.Entities/PaymentInstruction.cs</code>, <code>Infrastructure.Persistence/Repositories/ReferenceGenerator.cs</code></td></tr>
 <tr><td>5b. …or rejected</td><td>Instruction creator</td><td><code>RejectInboxMessageAsync</code> &rarr; <code>InboxMessage.Reject</code> &rarr; <code>InboxRepository.MoveToRejected</code></td><td><code>Domain.Entities/InboxMessage.cs</code>, <code>Infrastructure.Persistence/Repositories/InboxRepository.cs</code></td></tr>
 <tr><td>6. Audit + outbox rows added on every save</td><td>Every save</td><td><code>PaymentInstructionsDbContext.SaveChangesAsync</code></td><td><code>Infrastructure.Persistence/Context/PaymentInstructionsDbContext.cs</code>, <code>Factories/OutboxMessageFactory.cs</code></td></tr>
-<tr><td>7. Claimed for submission (lease set)</td><td>Submission worker (every 1 s)</td><td><code>ClaimPendingInstructionsAsync</code> &rarr; <code>PaymentInstruction.ClaimForSubmission</code></td><td><code>Application.Service/Handlers/SubmitDueInstructionsHandler.cs</code></td></tr>
-<tr><td>8. Sent to the Payment Service</td><td>Submission worker</td><td><code>SendToPaymentServiceAsync</code> &rarr; <code>PaymentServiceClient.SubmitAsync</code> (outcome classification)</td><td><code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>, request built by <code>Application.Service/Mappers/PaymentSubmissionMapper.cs</code></td></tr>
-<tr><td>9. Unknown / lease expired resolved</td><td>Reconciliation worker (every 1 s)</td><td><code>CheckStatusWithPaymentServiceAsync</code>, <code>MarkLeaseExpired</code></td><td><code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code></td></tr>
+<tr><td>7. Claimed for submission (lease set)</td><td>Instruction submitter (every 1 s)</td><td><code>ClaimPendingInstructionsAsync</code> &rarr; <code>PaymentInstruction.ClaimForSubmission</code></td><td><code>Application.Service/Handlers/SubmitDueInstructionsHandler.cs</code></td></tr>
+<tr><td>8. Sent to the Payment Service</td><td>Instruction submitter</td><td><code>SendToPaymentServiceAsync</code> &rarr; <code>PaymentServiceClient.SubmitAsync</code> (outcome classification)</td><td><code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>, request built by <code>Application.Service/Mappers/PaymentSubmissionMapper.cs</code></td></tr>
+<tr><td>9. Unknown / lease expired resolved</td><td>Instruction reconciler (every 1 s)</td><td><code>CheckStatusWithPaymentServiceAsync</code>, <code>MarkLeaseExpired</code></td><td><code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code></td></tr>
 <tr><td>10. Events published</td><td>Outbox publisher (every 1 s)</td><td><code>PublishUnsentEventsAsync</code> &rarr; <code>KafkaEventPublisher.PublishAsync</code></td><td><code>Application.Service/Handlers/PublishOutboxHandler.cs</code>, <code>Infrastructure.Kafka/Producers/KafkaEventPublisher.cs</code></td></tr>
 <tr><td>11. Finished rows archived</td><td>Archive job (02:00 UTC)</td><td><code>ArchiveFinishedMessagesAsync</code></td><td><code>Application.Service/Handlers/ArchiveFinishedMessagesHandler.cs</code>, <code>Infrastructure.Persistence/Sql/ArchiveSql.cs</code></td></tr>
 <tr><td>12. Status read by another system</td><td>Status API through the gateway</td><td><code>MapStatusEndpoints</code></td><td><code>Presentation.Api/Endpoints/StatusEndpoints.cs</code>, <code>Infrastructure.Persistence/Repositories/PaymentInstructionReadStore.cs</code>, <code>src/Gateway/</code></td></tr>
@@ -465,7 +465,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td>1. Validate the request</td><td>FluentValidation on the inbox payload; a bad message is rejected with the field named</td><td>Scenarios H, I, J; validator unit tests</td></tr>
 <tr><td>2. Confirm the annuity is eligible</td><td>The eligibility port (a stub), with retries when it's down</td><td>Scenarios K, L, M</td></tr>
 <tr><td>3. Create a payment instruction</td><td>One transaction: instruction + audit + outbox + inbox Processed</td><td>Scenario A; <code>SameActivationConsumedTwice_CreatesOneInstruction</code></td></tr>
-<tr><td>4. Submit it to the Payment Service</td><td>Submission worker, the reference as the idempotency key</td><td>Scenario A; <code>SubmitAsync_Success_SendsTheReferenceAsTheIdempotencyKeyAndIsAccepted</code></td></tr>
+<tr><td>4. Submit it to the Payment Service</td><td>Instruction submitter, the reference as the idempotency key</td><td>Scenario A; <code>SubmitAsync_Success_SendsTheReferenceAsTheIdempotencyKeyAndIsAccepted</code></td></tr>
 <tr><td>5. Track the status</td><td>The state machine on the row, with an audit row per change</td><td><code>GET …/{id}/history</code>; <code>vw_PaymentInstructionAudit</code></td></tr>
 <tr><td>6. Process success or failure responses</td><td>Outcome classification (section 7)</td><td>Scenarios A–E</td></tr>
 <tr><td>7. Make the latest status available</td><td>Compacted Kafka topic (push) and the status API through the gateway (pull)</td><td><code>scripts/watch-status-topic.sh</code>; <code>scripts/status.sh</code></td></tr>
@@ -503,7 +503,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 
 <h3>The P-12345 problem and idempotency</h3>
 <details><summary>Walk me through P-12345: processed, but our request timed out.</summary>
-<p>Before the call, P-12345 is already committed as <b>Submitting</b> with attempt 1 and a 30 s lease. We POST with <code>Idempotency-Key: P-12345</code>. The Payment Service pays, but no answer arrives within 5 s, so Polly's timeout fires and <code>PaymentServiceClient</code> classifies it as <b>Unknown</b>. The submission worker saves Unknown with a next-check time and <b>does not resend</b>. The reconciliation worker calls <code>GET /payments/P-12345</code>, learns it succeeded, and saves <b>Succeeded</b> with the external payment id. Each step writes an audit row and an outbox event, so consumers see Unknown, then Succeeded, as status versions 3 and 4. The end-to-end test asserts exactly one execution at the mock.</p></details>
+<p>Before the call, P-12345 is already committed as <b>Submitting</b> with attempt 1 and a 30 s lease. We POST with <code>Idempotency-Key: P-12345</code>. The Payment Service pays, but no answer arrives within 5 s, so Polly's timeout fires and <code>PaymentServiceClient</code> classifies it as <b>Unknown</b>. The instruction submitter saves Unknown with a next-check time and <b>does not resend</b>. The instruction reconciler calls <code>GET /payments/P-12345</code>, learns it succeeded, and saves <b>Succeeded</b> with the external payment id. Each step writes an audit row and an outbox event, so consumers see Unknown, then Succeeded, as status versions 3 and 4. The end-to-end test asserts exactly one execution at the mock.</p></details>
 
 <details><summary>Why not just retry the POST? The key makes it safe, doesn't it?</summary>
 <p>The key makes a resend <i>safe</i> if the provider honours it, but resending is still <i>guessing</i>. Asking first has three advantages: we learn the real outcome (and the external payment id); we don't rely on the provider's key retention window (keys often expire after 24 hours); and an Unknown status shows up in metrics and alerts instead of being hidden inside an HTTP retry. So: <b>check first</b>, resend only if the Payment Service says it never received it, and even then with the same key. Defence in depth.</p></details>
@@ -540,6 +540,15 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <p>When it's open, the call isn't made at all (<code>BrokenCircuitException</code>), so we know nothing was sent: transient, back to Pending with backoff. For a status GET it means "inconclusive, check later". The state is exported as <code>circuit_breaker_open</code>, with an alert if it stays open for more than 5 minutes.</p></details>
 
 <h3>Concurrency and state</h3>
+<details><summary>Is processing an instruction one transaction? What happens if something fails?</summary>
+<p><b>Every save is one transaction, and it's all or nothing.</b> Repositories only <i>stage</i> changes; the unit of work commits them. A status change, its audit row and its outbox row are always written by one <code>SaveChangesAsync</code>; claims use <code>unitOfWork.ExecuteInTransactionAsync</code> around lock-then-save (<code>Infrastructure.Persistence/UnitOfWork/PaymentInstructionsUnitOfWork.cs:11</code>). If anything fails, SQL rolls the whole transaction back, and the handler calls <code>unitOfWork.DiscardChanges()</code>, so the half-made changes don't stay in EF's memory and leak into the next save (for example <code>SubmitDueInstructionsHandler.cs:83</code>).</p>
+<p><b>But the instruction submitter deliberately uses <i>two</i> transactions per instruction, not one around the whole job:</b></p>
+<ol>
+<li><b>The claim:</b> Submitting, the lease, audit and outbox, <b>committed before the HTTP call</b> (<code>ClaimPendingInstructionsAsync</code>).</li>
+<li><b>The outcome:</b> the new status, audit and outbox, committed after the answer or the timeout (<code>SendToPaymentServiceAsync</code>).</li>
+</ol>
+<p>The HTTP call sits <b>between</b> them, outside any transaction. A database transaction <b>can't roll back a payment</b> the Payment Service has already made, and holding one open during a 5-second network call would lock rows and connections. That gap is exactly what the <b>lease</b> and <b>reconciliation</b> cover: if the worker dies between the two, the lease expires and the instruction reconciler asks the Payment Service what happened. <i>"You can't put a network call inside a transaction, so we record our intent first and resolve the outcome afterwards."</i></p></details>
+
 <details><summary>What stops two copies of the service sending the same instruction?</summary>
 <p>Three layers. (1) <b>Claiming</b> with <code>UPDLOCK, READPAST, ROWLOCK</code>: two workers get different rows. (2) The row becomes <b>Submitting</b> before the call, and the submission query only takes Pending, so nobody picks it up again. (3) <b>RowVersion</b>: a stale write is refused. And underneath it all, the idempotency key. Test: <code>LockDueForSubmissionAsync_TwoWorkersAtOnce_NeverLockTheSameInstruction</code>.</p></details>
 
@@ -594,6 +603,40 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td>C. Move processed rows out immediately</td><td>a new table, a migration, a consumer check, race handling, tests</td><td>Received and Failed only</td><td>duplicate detection spans <b>three</b> tables. A unique index can't span tables, so it becomes check-then-insert, with a small race window that needs a backstop.</td></tr>
 </table></div>
 <p><b>Recommendation: B.</b> The table gets light with a one-line change, and duplicate detection stays on one table with a real unique index. <i>"Processed rows are the deduplication window: they live exactly as long as Kafka can redeliver them, and no longer."</i> At genuinely high volume, the next step is monthly table partitioning, where archiving becomes an instant partition switch. C is defensible if you want the inbox to be strictly work in progress. The cost is that the uniqueness guarantee moves from the database to the application.</p></details>
+
+<details><summary>An activation was rejected (say, a missing document). Later a new event arrives for the same annuity. What happens?</summary>
+<p><b>The new event is processed from scratch, as if the rejection never happened.</b> A new event id means a new message:</p>
+<div class="table-wrap"><table>
+<tr><th>Time</th><th>What arrives</th><th>What happens</th></tr>
+<tr><td>08:00</td><td>Event <b>E1</b> for ANN-100245</td><td>Saved to the inbox; eligibility says no. The row moves to <code>RejectedInboxMessage</code> (<code>NotEligible</code>), and a rejection event goes to the annuity system with <code>sourceEventId = E1</code>.</td></tr>
+<tr><td colspan="3"><i>The annuity team fixes the document; our rejection event told them what was wrong.</i></td></tr>
+<tr><td>14:00</td><td>Event <b>E2</b> for ANN-100245</td><td><b>Duplicate check:</b> is E2 in the inbox or the rejected table? No, so it's saved as Received. <b>Eligibility:</b> now yes. <b>Active instruction?</b> No, because E1 never created one. So a <b>Pending instruction is created</b>, and the normal flow follows.</td></tr>
+</table></div>
+<p><b>Why nothing blocks it:</b> the rejected table's only unique keys are <code>EventId</code> and (topic, partition, offset) (<code>RejectedInboxMessageConfiguration.cs:30-31</code>), with <b>no unique key on the annuity id</b>. The duplicate check (<code>InboxRepository.IsAlreadyRejectedAsync</code>) looks up <b>E2 only</b>, never "was this annuity rejected before?". A rejection is a verdict on <i>that message</i> at <i>that time</i>, not on the annuity forever. The E1 row stays as it is, so the table keeps the history: "rejected at 08:00 for a missing document, created at 14:00".</p>
+<p><b>The gotcha:</b> if the annuity system <b>republishes E1 itself</b> (the same event id) after the fix, it's treated as a <b>duplicate and ignored</b>, because the consumer finds E1 in the rejected table (test: <code>SaveToInboxAsync_EventWasAlreadyRejectedAndMovedOut_ReportsDuplicate</code>). That's correct event semantics: an event is an immutable fact, and the fix is a new fact. But it must be agreed with the annuity team as part of the contract: <i>after a rejection, send a new event with a new event id</i>.</p>
+<p><b>Not to be confused with "eligibility unavailable":</b> if the annuity system is <i>down</i>, the message isn't rejected. It stays in the inbox, is retried with backoff, and becomes <b>Failed</b> after 5 tries; a person can put it back to Received and the <i>same</i> message is processed again. Rejected means the answer was no, so it needs a new event. Failed means no answer could be obtained, so it's retried and then a person decides.</p>
+<p><b>Known gaps:</b> no "replay this rejected message" tool (deliberate, since the data may have changed and the owner should send a fresh event), and no index on <code>AnnuityId</code> in the rejected table, so "every rejection for ANN-100245" scans it. That's fine at this volume; one index fixes it.</p></details>
+
+<details><summary>What goes in the outbox, who writes it, and why?</summary>
+<p><b>Purpose:</b> tell other systems about a change <b>only if it was really saved</b>, and <b>always</b> tell them. The event row is written in the same transaction as the change; the outbox publisher sends it afterwards. That rules out "saved but never announced" (finance never hears it succeeded) and "announced but rolled back" (finance thinks it's paid while we still say Pending).</p>
+<p><b>No job writes outbox rows itself.</b> <code>PaymentInstructionsDbContext.SaveChangesAsync</code> adds them automatically, whoever is saving, so no handler can forget one:</p>
+<div class="table-wrap"><table>
+<tr><th>Event type</th><th>Written when</th><th>Topic</th><th>Key</th><th>For</th></tr>
+<tr><td><code>PaymentInstructionStatusChanged</code></td><td><b>Every status change</b> of an instruction: by the instruction creator (Pending), the instruction submitter (Submitting, then the outcome) and the instruction reconciler (the resolved outcome)</td><td><code>annuities.payment-instruction-status.v1</code> (compacted)</td><td>instruction id</td><td>anyone who needs payment status (finance, client communications, operations)</td></tr>
+<tr><td><code>PaymentInstructionRejected</code></td><td><b>Every new <code>RejectedInboxMessage</code> row</b> (instruction creator)</td><td><code>annuities.payment-instruction-rejections.v1</code></td><td>annuity id</td><td>the annuity system, so it can fix the problem and send a new event</td></tr>
+</table></div>
+<p><b>Deliberately no outbox row for:</b> inbox Received &rarr; Processed (internal; the world hears about the Pending instruction instead); an inconclusive status check (still Unknown, so nothing changed); inbox Failed (an operations problem, so it raises an alert, not an event).</p>
+<div class="table-wrap"><table>
+<tr><th>Column (<code>Domain.Entities/OutboxMessage.cs</code>)</th><th>Purpose</th></tr>
+<tr><td><code>Id</code></td><td>Identity number; sets the publishing order (oldest first)</td></tr>
+<tr><td><code>EventId</code></td><td>Unique per event (<code>UX_OutboxMessage_EventId</code>); lets consumers drop a repeat</td></tr>
+<tr><td><code>Topic</code>, <code>MessageKey</code>, <code>EventType</code></td><td>Where it goes, and the key that fixes the partition (and so the order)</td></tr>
+<tr><td><code>Payload</code></td><td>The event JSON; a check constraint requires valid JSON (<code>CK_OutboxMessage_PayloadIsJson</code>)</td></tr>
+<tr><td><code>CreatedAtUtc</code></td><td>When the change happened; drives the "oldest unpublished" alert</td></tr>
+<tr><td><code>PublishedAtUtc</code></td><td>Null until Kafka confirms. The filtered index <code>IX_OutboxMessage_Unpublished</code> holds only those, so the publisher's query stays tiny.</td></tr>
+<tr><td><code>PublishAttempts</code>, <code>LastError</code></td><td>Set on a failed publish (<code>OutboxStore.RecordPublishFailureAsync</code>), so SSMS shows what's stuck and why</td></tr>
+</table></div>
+<p><b>A row's life:</b> created in the same save as the change; published oldest first within about a second (on a Kafka failure the publisher stops at that row, so nothing overtakes it, records the error and retries next tick); <code>PublishedAtUtc</code> set when Kafka confirms; moved to <code>archive.OutboxMessage</code> after 7 days, which keeps a record of exactly what we told other systems and when. The guarantee is <b>at least once</b>: a crash after Kafka confirms but before <code>PublishedAtUtc</code> is saved sends it twice, and consumers handle that through <code>eventId</code> or <code>statusVersion</code>. Never lost, and never sent for a change that rolled back.</p></details>
 
 <details><summary>If the volume isn't high, why Kafka? What are the alternatives?</summary>
 <p><b>Volume was never the reason.</b> At this volume a queue, or even a REST call, would cope. Kafka was chosen for what an <i>event</i> needs:</p>
@@ -658,6 +701,10 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <p>Correctness: 338 automated tests, including the P-12345 end-to-end test against a real SQL Server and the real mock; concurrency tests on real SQL Server (not an in-memory database, because locking hints and filtered indexes only behave correctly there). Security: gateway tests for 401/403 and scopes; the mock rejects calls without a valid token; live checks for a missing token and a Kafka ACL denial. Alerts: <code>promtool</code> tests.</p></details>
 
 <h3>Design choices and judgement</h3>
+<details><summary>Why is the job called "instruction submitter" and not "payment creator"?</summary>
+<p>Because it <b>doesn't create a payment</b>. It <b>submits an instruction</b>, and the Payment Service creates the payment. "Payment creator" would blur the service boundary: we own <b>instructions</b>, the Payment Service owns <b>payments</b>. The workers are named after what they do, as doer nouns: activation consumer, instruction creator, <b>instruction submitter</b>, <b>instruction reconciler</b>, outbox publisher, archive job.</p>
+<p><b>Where:</b> <code>Application.BackgroundJobs/InstructionSubmitterWorker.cs</code> and <code>InstructionReconcilerWorker.cs</code>; the names in <code>Domain.Observability/Metrics/WorkerNames.cs</code> (<code>instruction-submitter</code>, <code>instruction-reconciler</code>) are also the <b>audit actor</b> on each history row and the <code>worker</code> label on <code>worker_failures_total</code>. They were renamed from "submission worker" and "reconciliation worker" for consistency. Audit rows written before a rename keep the old actor name, which is why production systems rarely rename actor values.</p></details>
+
 <details><summary>Why .NET and not Java/Spring Boot?</summary>
 <p>It's the stack I build and support in production, so I can defend every line under questioning. The patterns don't depend on the framework: Spring Kafka, Resilience4j, JPA with <code>@Version</code>, Flyway and Spring Cloud Gateway map one to one (<code>docs/architecture.md</code> §13). I'd be productive in a Spring codebase on the same design.</p></details>
 
@@ -734,7 +781,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td>2. Send</td><td>"The reference is the idempotency key, on every attempt."</td><td><code>PaymentServiceClient.cs:45</code> (the <code>Idempotency-Key</code> header)</td></tr>
 <tr><td>3. Timeout</td><td>"No answer in 5 seconds: Polly throws, and we classify it as Unknown, not Failed."</td><td><code>PaymentServiceClient.cs:84</code> (<code>catch (TimeoutRejectedException)</code>)</td></tr>
 <tr><td>4. Record, don't resend</td><td>"Unknown is saved with a next-check time. Nothing is resent here."</td><td><code>SubmitDueInstructionsHandler.cs:111-112</code> &rarr; <code>PaymentInstruction.cs:164</code> <code>MarkOutcomeUnknown</code></td></tr>
-<tr><td>5. Ask</td><td>"The reconciliation worker claims Unknown rows and expired leases, and asks the Payment Service by reference."</td><td><code>InstructionSql.cs:25</code> <code>LockDueForReconciliation</code>; <code>ReconcileInstructionsHandler.cs:96</code> <code>CheckStatusWithPaymentServiceAsync</code></td></tr>
+<tr><td>5. Ask</td><td>"The instruction reconciler claims Unknown rows and expired leases, and asks the Payment Service by reference."</td><td><code>InstructionSql.cs:25</code> <code>LockDueForReconciliation</code>; <code>ReconcileInstructionsHandler.cs:96</code> <code>CheckStatusWithPaymentServiceAsync</code></td></tr>
 <tr><td>6. Resolve</td><td>"Paid: Succeeded. Never received: Pending, resent with the same key. Still unclear: check later, up to a limit."</td><td><code>ReconcileInstructionsHandler.cs:103-115</code>; <code>PaymentInstruction.cs:121</code> <code>MarkSucceeded</code>, <code>:188</code> <code>MarkNotReceivedByPaymentService</code></td></tr>
 <tr><td>7. Prove it</td><td>"This test runs it on a real SQL Server and the real mock, and asserts one request, one execution, status Succeeded."</td><td><code>PaymentInstructionFlowTests.cs:28</code> <code>P12345_ProcessedButTimedOut_IsCheckedNotResentAndEndsSucceededWithExactlyOnePayment</code> (assertions at <code>:47-56</code>)</td></tr>
 </table></div>
@@ -830,7 +877,7 @@ Content-Type: application/json
 </table></div>
 
 <h3>4. Out: "what happened to P-12345?" (<code>GET /payments/P-12345</code>)</h3>
-<p class="src">Sent by <code>PaymentServiceClient.GetStatusAsync</code> from the reconciliation worker. Mock: <code>PaymentStatusResponse.cs</code>.</p>
+<p class="src">Sent by <code>PaymentServiceClient.GetStatusAsync</code> from the instruction reconciler. Mock: <code>PaymentStatusResponse.cs</code>.</p>
 <pre>GET /payments/P-12345
 Authorization: Bearer eyJhbGciOi...
 
@@ -868,9 +915,9 @@ Value:
 <div class="table-wrap"><table>
 <tr><th>statusVersion</th><th>previousStatus</th><th>status</th><th>Written by</th></tr>
 <tr><td>1</td><td><code>null</code></td><td>Pending</td><td>instruction-creator</td></tr>
-<tr><td>2</td><td>Pending</td><td>Submitting</td><td>submission-worker</td></tr>
-<tr><td>3</td><td>Submitting</td><td>Unknown</td><td>submission-worker (the timeout)</td></tr>
-<tr><td>4</td><td>Unknown</td><td>Succeeded</td><td>reconciliation-worker</td></tr>
+<tr><td>2</td><td>Pending</td><td>Submitting</td><td>instruction-submitter</td></tr>
+<tr><td>3</td><td>Submitting</td><td>Unknown</td><td>instruction-submitter (the timeout)</td></tr>
+<tr><td>4</td><td>Unknown</td><td>Succeeded</td><td>instruction-reconciler</td></tr>
 </table></div>
 <p>No amount, client id or bank account goes on this topic. Consumers that need the details call the API with a token.</p>
 
@@ -921,13 +968,13 @@ Authorization: Bearer eyJhbGciOi...
     "reason": "Created from activation event",                    "actor": "instruction-creator",
     "traceId": "4bf92f35...", "occurredAtUtc": "..." },
   { "fromStatus": "Pending",    "toStatus": "Submitting", "statusVersion": 2,
-    "reason": "Submission attempt 1",                             "actor": "submission-worker",
+    "reason": "Submission attempt 1",                             "actor": "instruction-submitter",
     "traceId": "9a0c11e2...", "occurredAtUtc": "..." },
   { "fromStatus": "Submitting", "toStatus": "Unknown",    "statusVersion": 3,
-    "reason": "Outcome unknown, status check scheduled: TIMEOUT", "actor": "submission-worker",
+    "reason": "Outcome unknown, status check scheduled: TIMEOUT", "actor": "instruction-submitter",
     "traceId": "9a0c11e2...", "occurredAtUtc": "..." },
   { "fromStatus": "Unknown",    "toStatus": "Succeeded",  "statusVersion": 4,
-    "reason": "Payment Service confirmed the payment",            "actor": "reconciliation-worker",
+    "reason": "Payment Service confirmed the payment",            "actor": "instruction-reconciler",
     "traceId": "c7d1e5a0...", "occurredAtUtc": "..." }
 ]</pre>
 <p>The <code>traceId</code> on each row opens that exact run in Jaeger. <code>GET /api/v1/payment-instructions?annuityId=ANN-100245</code> returns an array of the same shape as the single GET. Errors use RFC 7807 ProblemDetails:</p>

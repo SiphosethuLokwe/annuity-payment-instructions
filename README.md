@@ -76,7 +76,7 @@ scripts/status.sh ANN-100245                      # the same, pulled through the
 ```bash
 scripts/mock-behaviour.sh process-then-timeout    # the mock pays, then answers too late
 scripts/publish-activation.sh ANN-100246
-scripts/show-data.sh                              # Unknown (TIMEOUT), then about 10 s later Succeeded (reconciliation-worker)
+scripts/show-data.sh                              # Unknown (TIMEOUT), then about 10 s later Succeeded (instruction-reconciler)
 scripts/mock-behaviour.sh payments                # requestsReceived 1, executions 1: paid exactly once
 ```
 

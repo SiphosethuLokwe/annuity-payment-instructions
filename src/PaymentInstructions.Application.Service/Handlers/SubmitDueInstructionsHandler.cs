@@ -28,7 +28,7 @@ public sealed class SubmitDueInstructionsHandler(
     IPaymentInstructionMetrics metrics,
     ILogger<SubmitDueInstructionsHandler> logger)
 {
-    private const string Actor = WorkerNames.SubmissionWorker;
+    private const string Actor = WorkerNames.InstructionSubmitter;
 
     private readonly ProcessingOptions _options = options.Value;
 
