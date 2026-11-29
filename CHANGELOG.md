@@ -14,9 +14,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.
 
 ### Fixed
+- The design no longer claims Grafana is in the observability profile (it never was), the inbox lifecycle and alerting text no longer mention a `Rejected` inbox status, and the `InboxMessagesRejectedOrFailed` alert points to `vw_RejectedInboxMessage` for rejections.
 - The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
 
 ### Added
+- `docs/case-study-response.md`: the answers to the brief in its own order (design, working code, the P-12345 problem, production readiness, engineering judgement, assumptions), each pointing to the code and the tests that prove it, plus the walkthrough and demo plan.
+- `AI-USAGE.md` records where AI output was changed or rejected, and the current test counts.
 - `docker-compose.debug.yml` points the gateway at the service running in Visual Studio, and `docs/manual-test-scenarios.md` gives one Kafka UI message per scenario with what to expect and where to look.
 - `docs/how-it-works.html`: a plain-language walk-through of the flow, the six background jobs, every scenario, duplicates and idempotency, retries, concurrency, database rules and the patterns used.
 - `scripts/reset-data.sh`: empties the working and archive tables in one transaction, resets identity counters and the payment reference sequence, and clears the mock Payment Service's payments and queued behaviour. Lookup tables and migration history are kept. Asks first unless given `-y`.

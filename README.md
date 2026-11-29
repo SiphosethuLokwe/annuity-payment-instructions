@@ -6,6 +6,8 @@ A resilient payment-instruction service for Life Annuities. When an annuity is a
 
 **The core rule:** a timeout is not a failure. It means *unknown*, and the service asks the Payment Service what happened before doing anything else.
 
+- **Answers to the brief, section by section: [docs/case-study-response.md](docs/case-study-response.md)**
+- Plain-language guide: [docs/how-it-works.html](docs/how-it-works.html)
 - Design: [docs/architecture.md](docs/architecture.md) (rendered: [docs/architecture.html](docs/architecture.html)). Start with "the whole flow in plain language".
 - Assumptions: [docs/architecture.md § 15](docs/architecture.md#15-assumptions)
 - How AI was used: [AI-USAGE.md](AI-USAGE.md)
