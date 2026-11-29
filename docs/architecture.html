@@ -472,7 +472,7 @@ stateDiagram-v2
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
 - `Succeeded` and `Failed` are final. `ManualReview` waits for a person.
 
-The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created), `Rejected` (invalid, not eligible, already active, malformed; the row moves to `RejectedInboxMessage` in the same save), or `Failed` (eligibility couldn't be reached after the attempt limit; alert).
+The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created) or `Failed` (eligibility couldn't be reached after the attempt limit; alert). A rejected message (invalid, not eligible, already active, malformed) has no inbox status: it moves to `RejectedInboxMessage` in the same save as its rejection event.
 
 ---
 
@@ -758,7 +758,7 @@ At startup the service resolves configuration values of the form `VAULT:<path>:<
 | **Logging** | Serilog, structured JSON to stdout. Every line carries `TraceId`, `EventId` or `InstructionReference`, `Status`, `Attempt`. Never names, bank details or amounts with client IDs. |
 | **Metrics** | prometheus-net, `/metrics`. `inbox_messages_received_total{outcome}` (saved, duplicate), `inbox_messages_processed_total{outcome}` (created, rejected, failed), `instructions_by_status` (gauge), `submissions_total{outcome}`, `oldest_unknown_age_seconds`, `manual_review_total`, `payment_service_request_duration_seconds`, `circuit_breaker_open`, `outbox_oldest_unpublished_age_seconds`, `outbox_publish_failures_total`, `archive_rows_moved_total{table}`, `archive_last_success_timestamp_seconds`, `worker_failures_total{worker}`. Consumer lag is visible in Kafka UI; in production it comes from a Kafka exporter. |
 | **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient; a span per worker iteration; the trace id is saved on the audit row, so a database record leads straight to its trace. Exported to Jaeger (optional Compose profile). |
-| **Alerting** (Prometheus rules in `monitoring/`, with `promtool` tests) | Any instruction in `ManualReview` · oldest `Unknown` older than 15 min · submission failure rate over 20% for 10 min · circuit open more than 5 min · oldest unpublished outbox row older than 5 min · any inbox row `Rejected` or `Failed` · archive job not successful in 26 h · worker iterations failing repeatedly. In production also: consumer lag growing, readiness failing, a spike in `401`/`403` at the gateway. |
+| **Alerting** (Prometheus rules in `monitoring/`, with `promtool` tests) | Any instruction in `ManualReview` · oldest `Unknown` older than 15 min · submission failure rate over 20% for 10 min · circuit open more than 5 min · oldest unpublished outbox row older than 5 min · any activation rejected (moved to `RejectedInboxMessage`) or inbox row `Failed` · archive job not successful in 26 h · worker iterations failing repeatedly. In production also: consumer lag growing, readiness failing, a spike in `401`/`403` at the gateway. |
 | **Health** | `/health/live` (process up) and `/health/ready` (SQL Server and Kafka reachable), used by Compose health checks and, in production, Kubernetes probes. |
 | **Sensitive data** | Tokens and SASL logins everywhere (section 11); secrets in Vault; least-privilege database and Kafka users; `BankAccountId` is a reference, never an account number; tokens never logged. |
 
@@ -789,7 +789,7 @@ At startup the service resolves configuration values of the form `VAULT:<path>:<
 | API gateway | **YARP** | Token validation, scope checks, rate limiting, in code I can explain | Spring Cloud Gateway |
 | Identity provider | **Keycloak** (OAuth2 client credentials) | Real tokens, scopes and audiences locally | Same, with Spring Security OAuth2 |
 | Secrets | **HashiCorp Vault** (dev mode) + VaultSharp | Secrets at known paths, read at startup, as I used in production | Spring Cloud Vault |
-| Observability | Serilog, prometheus-net, OpenTelemetry tracing (+ Prometheus, Jaeger, Grafana in a Compose profile) | Standard, vendor-neutral | Micrometer + OpenTelemetry |
+| Observability | Serilog, prometheus-net, OpenTelemetry tracing (+ Prometheus and Jaeger in a Compose profile) | Standard, vendor-neutral | Micrometer + OpenTelemetry |
 | Tests | xUnit with plain `Assert`, Moq, `FakeTimeProvider`, Testcontainers (SQL Server), `WebApplicationFactory` | Real database where behaviour matters; no commercial-licence libraries | JUnit 5, Testcontainers, `@SpringBootTest` |
 | Run everything | **Docker Compose** | One command starts the whole solution | Same |
 
@@ -814,7 +814,6 @@ flowchart TB
         subgraph obs["profile: observability (optional)"]
             prom["prometheus"]
             jaeger["jaeger"]
-            graf["grafana"]
         end
     end
     migrate --> mssql
@@ -832,7 +831,6 @@ flowchart TB
     seed --> vault
     prom --> svc
     svc --> jaeger
-    graf --> prom
 ```
 
 - Images come from MCR, Quay (Keycloak, Strimzi Kafka, Prometheus, Jaeger), GHCR (Kafka UI) and AWS ECR Public (Vault), so no Docker Hub login is needed.
@@ -840,7 +838,7 @@ flowchart TB
 - **Demo:** `scripts/publish-activation.sh` publishes an `AnnuityActivated` message as the activation system's Kafka user; `scripts/show-data.sh` shows the rows; `scripts/watch-status-topic.sh` reads the status events as a consuming system; `scripts/mock-behaviour.sh` drives the fault modes. The README has the full demo.
 - **Only the gateway is published for API calls.** The service sits on the internal network. `scripts/get-token.sh` fetches a read token; `scripts/status.sh` calls the API through the gateway.
 - The mock's admin endpoint `POST /admin/behaviour` sets the next responses (`success`, `fail`, `unavailable`, `slow`, `process-then-timeout`), which drives the live demo.
-- `docker compose --profile observability up` adds Prometheus, Jaeger and Grafana.
+- `docker compose --profile observability up` adds Prometheus (with the alert rules) and Jaeger.
 - **Seeing the data in SSMS:** connect to `localhost,14333` with the login in `.env`. Port 14333 avoids clashing with a locally installed SQL Server on 1433. Use the views `vw_PaymentInstruction`, `vw_InboxMessage` and `vw_RejectedInboxMessage` to see status names and rejections.
 - Memory: SQL Server (~2 GB), Kafka (~1 GB) and Keycloak (~0.7 GB) are the heavy parts; the observability profile is optional for that reason.
 

@@ -54,7 +54,7 @@ groups:
           severity: warn
         annotations:
           summary: "Activation messages could not become instructions"
-          description: "See vw_InboxMessage WHERE Status IN ('Rejected','Failed') for the reason. Failed means eligibility could not be reached after the retry limit."
+          description: "Rejected activations are in vw_RejectedInboxMessage with their reason. Failed ones stay in vw_InboxMessage WHERE Status = 'Failed': eligibility could not be reached after the retry limit."
 
       - alert: ArchiveJobStalled
         expr: time() - archive_last_success_timestamp_seconds > 93600 and archive_last_success_timestamp_seconds > 0

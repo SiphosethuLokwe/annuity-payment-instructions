@@ -16,6 +16,14 @@ These came from me, often as corrections to the AI's first proposal:
 - **Kafka in, not a POST.** Activation is an event. The service consumes it and saves it to an inbox table before doing anything else, which is the pattern I've built in production.
 - **Archiving**, so the inbox and outbox tables stay lean.
 - **Status lookup tables** (a `TINYINT` foreign key) rather than status strings.
+- **The TFG project layout** (Domain, Application, Infrastructure, Presentation.Api), so anyone who knows that codebase can find things; plain hosted-service workers rather than Hangfire, which I judged overkill here.
+
+## Where I changed or rejected the AI's output
+
+- **Rejection state stored twice.** The AI's version kept a `Rejected` status and rejection columns on the inbox *and* a separate `RejectedInboxMessage` table. Walking through the flow, I saw the redundancy and chose a lean inbox: a rejection is a verdict on the message, so it moves out (the dead-letter table); a failure is retryable, so it stays. The inbox now has three states, and a migration moved the old rows.
+- **A branch that didn't match the database.** The AI checked out a branch whose code predated a migration already applied to my local database, and the service I was debugging failed with `Invalid column name 'RejectionReasonCode'`. I caught it from the logs; the branches were rebased and merged so the code and schema match again.
+- **The data-reset script.** Its first version didn't set `QUOTED_IDENTIFIER ON` (required to delete from tables with filtered indexes) and the shared SQL helper ignored SQL errors. Both were found when a check that was meant to only parse the SQL actually executed it; the transaction rolled back and nothing was lost. Both are fixed (`sqlcmd -b` now stops every script on an error).
+- **Docs ahead of the build.** The design said the observability profile included Grafana, which was never added. I had it corrected rather than leave a claim the demo can't back up.
 
 ## What the AI did
 
@@ -25,7 +33,8 @@ These came from me, often as corrections to the AI's first proposal:
 
 ## How it was checked
 
-- **282 automated tests**, including integration tests against a real SQL Server container and end-to-end tests with the real mock Payment Service. Domain line coverage is 98.5%; Application is 85.7%.
+- **338 automated tests** (219 unit, 49 integration, 46 mock Payment Service, 24 gateway), including integration tests against a real SQL Server container and end-to-end tests with the real mock Payment Service. At the first full build, domain line coverage was 98.5% and Application 85.7%.
+- **Alert rules have their own tests** (`promtool test rules`).
 - **The full stack was run with `docker compose up`.** Each scenario was checked live: the normal flow, the P-12345 timeout (the mock shows exactly one executed payment), a duplicate event, a malformed message, a suspended annuity, a call with no token (401), and a Kafka ACL denial.
 - Problems found while running it were fixed and are visible in the history. For example: SqlClient doesn't support invariant globalization; T-SQL uses `GRANT ... ON OBJECT::` for a sequence; a `/bin/sh` health check can't use `/dev/tcp`; the Kafka data volume needed a path the `kafka` user can write to.
 
