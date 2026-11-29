@@ -51,6 +51,10 @@ th { background: var(--soft); }
 .note { border-left: 4px solid var(--accent); background: var(--surface); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
 .states { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .states span { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 2px 10px; font-size: 0.9rem; }
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; padding: 0 14px; }
+details[open] { padding-bottom: 10px; }
+summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+details p, details ul { margin: 6px 0; }
 footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </style>
 </head>
@@ -68,10 +72,13 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#statuses">The statuses</a></li>
   <li><a href="#scenarios">Every scenario, one by one</a></li>
   <li><a href="#duplicates">Duplicates and idempotency</a></li>
-  <li><a href="#retries">Retries: when and how often</a></li>
+  <li><a href="#retries">Retries: every place, layer by layer</a></li>
   <li><a href="#concurrency">Two workers, one row: concurrency</a></li>
   <li><a href="#constraints">Database rules and why</a></li>
-  <li><a href="#patterns">Patterns used and why</a></li>
+  <li><a href="#patterns">Patterns: why, where, and what we didn't choose</a></li>
+  <li><a href="#code-map">Where everything happens: the code map</a></li>
+  <li><a href="#assignment">Answering the assignment</a></li>
+  <li><a href="#questions">Questions you may be asked, with answers</a></li>
 </ol>
 </nav>
 
@@ -225,18 +232,60 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 <div class="note"><b>Idempotent</b> just means "doing it again changes nothing". Pressing a lift button five times still calls one lift.</div>
 
 <!-- ============================================================ -->
-<h2 id="retries">7. Retries: when and how often</h2>
-<p>Every retry waits a little longer than the last (10 s, 20 s, 40 s... never more than 15 minutes), plus a small random extra (up to 20%) so a thousand instructions don't all retry in the same second. Every retry has a limit, after which a person is asked to look.</p>
+<h2 id="retries">7. Retries: every place, layer by layer</h2>
+<div class="note"><b>"Do we only retry in the background jobs?"</b> No. There are <b>two kinds</b> of retry, and the difference is the point:
+<ul>
+<li><b>Business retries</b> are decided by the background jobs and <b>written to the database</b> (<code>NextAttemptAtUtc</code> plus an attempt counter on the row). They survive a restart, you can see them in SSMS, they have a limit, and they end with a person (<b>ManualReview</b> or inbox <b>Failed</b>). Seconds to minutes apart.</li>
+<li><b>Technical retries</b> happen in memory, inside one call, within milliseconds to seconds, and <b>only for operations that are safe to repeat</b>: a status <i>read</i>, a Kafka <i>send</i> with idempotence on, re-reading the same Kafka message. They never change business state.</li>
+</ul>
+The one thing never retried in memory is the <b>payment POST</b>, because a retried POST would hide an unknown outcome.</div>
+
+<h3>The full list</h3>
 <div class="table-wrap"><table>
-<tr><th>What</th><th>Retried when</th><th>Limit</th><th>Then</th></tr>
-<tr><td>Eligibility check</td><td>Annuity system unavailable</td><td>5 tries</td><td>Inbox <b>Failed</b></td></tr>
-<tr><td>Sending a payment</td><td>Payment Service said "not processed" (503, 429...)</td><td>5 attempts</td><td><b>ManualReview</b></td></tr>
-<tr><td>Status check</td><td>Answer was inconclusive</td><td>10 checks</td><td><b>ManualReview</b></td></tr>
-<tr><td>Kafka consumer</td><td>Couldn't save to the inbox</td><td>Until it works</td><td>Message redelivered; nothing lost</td></tr>
-<tr><td>Outbox publisher</td><td>Kafka unavailable</td><td>Until it works</td><td>Events wait safely in the table</td></tr>
-<tr><td>HTTP layer (Polly)</td><td>A <b>GET</b> (status check) fails briefly</td><td>A few quick retries</td><td>Reported as inconclusive</td></tr>
+<tr><th>#</th><th>What is retried</th><th>When</th><th>How long, how often</th><th>Then</th><th>Where in the code</th></tr>
+<tr><td>1</td><td><b>Sending a payment</b> (job 3, business)</td><td>The Payment Service <i>didn't act</i>: 5xx, 503, 429, 408, 401/403, connection refused (never sent), circuit open, or no token (nothing sent)</td><td>Back to <b>Pending</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b> attempts.</td><td><b>ManualReview</b> + alert</td><td><code>SubmitDueInstructionsHandler</code>, <code>PaymentInstruction.MarkSubmissionTransientFailure</code>, <code>RetryBackoff</code></td></tr>
+<tr><td>2</td><td><b>Status check</b> (job 4, business)</td><td>The answer was inconclusive: a timeout, 5xx, or the circuit open on the GET</td><td>Stays <b>Unknown</b>, checked again after the backoff. Max <b>10</b> checks.</td><td><b>ManualReview</b> + alert</td><td><code>ReconcileInstructionsHandler</code>, <code>PaymentInstruction.MarkReconciliationInconclusive</code></td></tr>
+<tr><td>3</td><td><b>Resend after "never received"</b> (job 4 to job 3)</td><td>The status check says the Payment Service has no record of the reference</td><td>Back to <b>Pending</b>, resent with the <b>same reference</b>. Counts toward the 5 submission attempts.</td><td><b>ManualReview</b> if the attempts are used up</td><td><code>PaymentInstruction.MarkNotReceivedByPaymentService</code></td></tr>
+<tr><td>4</td><td><b>Eligibility check</b> (job 2, business)</td><td>The annuity system is unavailable</td><td>The inbox row stays <b>Received</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b>.</td><td>Inbox <b>Failed</b> + alert</td><td><code>CreateInstructionFromInboxHandler</code> (catches <code>EligibilityUnavailableException</code>)</td></tr>
+<tr><td>5</td><td><b>Any unexpected error in a job</b></td><td>The database is unreachable, a unique-index race, a bug</td><td>Nothing was saved, so the row is unchanged and is picked up on the <b>next tick</b> (1 s; the archive job after 1 min). Counted in <code>worker_failures_total</code>.</td><td>Alert if a worker keeps failing</td><td><code>PollingWorker.ExecuteAsync</code></td></tr>
+<tr><td>6</td><td><b>Status GET</b> (Polly, technical)</td><td>Transient HTTP errors (5xx, 408, 429, network) on a <b>GET only</b></td><td><b>2</b> retries, exponential from 500 ms with jitter, inside one check</td><td>Reported as inconclusive, which is row 2</td><td><code>PaymentServiceRegistration.cs</code> (<code>AddRetry</code> with a GET-only predicate)</td></tr>
+<tr><td>7</td><td><b>Payment POST</b> (Polly)</td><td><b>Never</b></td><td>One attempt, 5 s timeout</td><td>The job decides (rows 1–3)</td><td>Same pipeline; the predicate checks <code>HttpMethod.Get</code></td></tr>
+<tr><td>8</td><td><b>Saving to the inbox</b> (Kafka consumer, technical)</td><td>The database is down when a message arrives</td><td>Waits <b>5 s</b> and saves the <b>same message</b> again, until it works. The offset isn't stored, so nothing is skipped.</td><td>Consumer lag grows; the alert shows the backlog</td><td><code>ActivationConsumerWorker.SaveToInboxThenStoreOffsetAsync</code></td></tr>
+<tr><td>9</td><td><b>Sending to Kafka</b> (producer, technical)</td><td>A broker hiccup during a publish</td><td>The Kafka client retries up to <b>5</b> times. <code>EnableIdempotence = true</code> and <code>Acks = All</code>, so a retry can't put the event on the topic twice.</td><td>The publish fails, which is row 10</td><td><code>KafkaClientConfigFactory.cs</code></td></tr>
+<tr><td>10</td><td><b>Publishing the outbox</b> (job 5)</td><td>Kafka is unavailable</td><td><b>Stops at the first failure</b> (so events stay in order), records the error on the row, tries again on the next tick, until it works</td><td><code>outbox_oldest_unpublished_age_seconds</code> alert after 5 min</td><td><code>PublishOutboxHandler.PublishUnsentEventsAsync</code></td></tr>
+<tr><td>11</td><td><b>Getting a token</b></td><td>Keycloak is unreachable</td><td>Not looped. The token is cached and refreshed <b>30 s before it expires</b>. A failure means "nothing was sent", which is row 1.</td><td>As row 1</td><td><code>ClientCredentialsTokenProvider</code>, <code>BearerTokenHandler</code></td></tr>
+<tr><td>12</td><td><b>SQL statements</b></td><td>A transient SQL error</td><td><b>Not retried by EF</b> (no <code>EnableRetryOnFailure</code>). The whole batch is simply run again on the next tick (row 5), which is safe because every step can be repeated.</td><td>&ndash;</td><td>A known improvement: see the questions in section 13</td></tr>
 </table></div>
-<p><b>Important:</b> a POST (paying) is <b>never</b> retried automatically by the HTTP layer. Retrying a payment is a business decision, made only by the submission and reconciliation workers with the rules above. A 5-second timeout and a circuit breaker stop us from hammering a Payment Service that is already struggling.</p>
+
+<h3>The waiting times (backoff)</h3>
+<p><code>wait = min(10 s &times; 2<sup>attempt-1</sup>, 15 min) + up to 20% random extra</code>, in <code>Application.Helpers/RetryBackoff.cs</code>.</p>
+<div class="table-wrap"><table>
+<tr><th>Attempt</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9+</th></tr>
+<tr><td>Wait (before jitter)</td><td>10 s</td><td>20 s</td><td>40 s</td><td>80 s</td><td>160 s</td><td>320 s</td><td>640 s</td><td>15 min (cap)</td><td>15 min</td></tr>
+</table></div>
+<p>So a Payment Service that is down sends an instruction to <b>ManualReview</b> after about 10+20+40+80 = 150 s, around <b>2.5 minutes</b> plus jitter. The jitter means a thousand instructions that failed in the same second don't all come back in the same second (a "thundering herd").</p>
+
+<h3>How the HTTP pipeline is stacked</h3>
+<div class="flow">
+  <div class="step"><b>Retry</b>GET only, 2 times</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>Circuit breaker</b>Opens at a 50% failure rate over 30 s (min. 10 calls), for 30 s</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>Timeout</b>5 s per attempt</div>
+  <div class="arrow">&rarr;</div>
+  <div class="step"><b>HTTP call</b>with the bearer token and <code>Idempotency-Key</code></div>
+</div>
+<p><code>HttpClient.Timeout</code> is set to infinite, so this pipeline's 5 s is the <b>only</b> timer, and its timeout exception is what the client turns into <b>Unknown</b>.</p>
+
+<h3>How a response decides between retry, ask and stop</h3>
+<div class="table-wrap"><table>
+<tr><th>The Payment Service…</th><th>Examples</th><th>Our decision</th></tr>
+<tr><td class="ok"><b>definitely acted</b></td><td>2xx accepted</td><td><b>Succeeded</b></td></tr>
+<tr><td class="bad"><b>definitely refused</b> (business)</td><td>422/400, or a body status of Failed/Rejected</td><td><b>Failed</b>: asking again won't change the answer</td></tr>
+<tr><td class="warn"><b>definitely didn't act</b></td><td>503, 5xx, 429, 408, 401/403, connection <i>refused</i>, circuit open, no token</td><td><b>Retry later</b> (row 1). Safe, and the key protects us anyway.</td></tr>
+<tr><td class="warn"><b>might have acted</b></td><td>timeout, connection <i>dropped after sending</i>, 409 / <code>IDEMPOTENCY_KEY_REUSED</code>, an unreadable answer</td><td><b>Unknown</b>: never resent; reconciliation asks</td></tr>
+</table></div>
+<p>All of this classification is in one place: <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>.</p>
 
 <!-- ============================================================ -->
 <h2 id="concurrency">8. Two workers, one row: concurrency</h2>
@@ -279,26 +328,311 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </table></div>
 
 <!-- ============================================================ -->
-<h2 id="patterns">10. Patterns used and why</h2>
+<h2 id="patterns">10. Patterns used: why, where, and what we didn't choose</h2>
+<p>For each pattern: what it is, why it's here, <b>where it lives in the code</b> (project paths are under <code>src/PaymentInstructions.</code>), and the alternative we turned down. The alternative is usually the interview follow-up question.</p>
+
+<div class="card"><h3>Inbox</h3>
+<p><b>What:</b> save every incoming Kafka message to <code>InboxMessage</code> before doing anything with it; store the Kafka offset only after the save.<br>
+<b>Why:</b> a crash can never lose a message, duplicates are caught by unique indexes at the door, the original message is kept for investigation, and slow work (eligibility) never blocks the Kafka partition.<br>
+<b>Where:</b> <code>Infrastructure.Kafka/Consumers/ActivationConsumerWorker.cs</code> (save, then <code>StoreOffset</code>), <code>Application.Handlers/Kafka/Consumers/AnnuityActivatedHandler.cs</code> (<code>SaveToInboxAsync</code>), <code>Infrastructure.Persistence/Repositories/InboxRepository.cs</code>. Consumer settings (<code>EnableAutoOffsetStore = false</code>) are in <code>Infrastructure.Kafka/Factories/KafkaClientConfigFactory.cs</code>.<br>
+<b>Not chosen:</b> doing the work straight from Kafka and committing afterwards. A crash mid-work redoes it, a slow eligibility call stalls the partition, and nothing records what arrived.</p></div>
+
+<div class="card"><h3>Transactional outbox</h3>
+<p><b>What:</b> the event is written to <code>OutboxMessage</code> in the <b>same save</b> as the status change; a separate job publishes it afterwards.<br>
+<b>Why:</b> "save to SQL" and "publish to Kafka" can't be one transaction. Doing them one after the other means a crash in between leaves them disagreeing (saved but never announced, or announced but rolled back).<br>
+<b>Where:</b> <code>Infrastructure.Persistence/Context/PaymentInstructionsDbContext.cs</code> (<code>SaveChangesAsync</code> turns each recorded transition into an audit row and an outbox row), <code>Infrastructure.Persistence/Factories/OutboxMessageFactory.cs</code>, <code>Application.Service/Handlers/PublishOutboxHandler.cs</code>, <code>Infrastructure.Kafka/Producers/KafkaEventPublisher.cs</code>.<br>
+<b>Not chosen:</b> publishing right after the commit (loses events on a crash); a distributed transaction (Kafka and SQL Server don't share one, and it's slow and fragile); change data capture with Debezium (good at scale, but more infrastructure to run and explain).</p></div>
+
+<div class="card"><h3>Dead-letter store</h3>
+<p><b>What:</b> a rejected activation moves out of the inbox into <code>RejectedInboxMessage</code>, with its payload and reason, in the same save as its rejection event.<br>
+<b>Why:</b> the inbox only holds work in progress; nothing is thrown away; "why was this rejected?" is a plain SQL query. The rule: a <b>rejection</b> (a verdict on the message) moves out, a <b>failure</b> (a dependency was down) stays.<br>
+<b>Where:</b> <code>Domain.Entities/InboxMessage.cs</code> (<code>Reject</code> returns the <code>RejectedInboxMessage</code>), <code>Domain.Entities/RejectedInboxMessage.cs</code>, <code>InboxRepository.MoveToRejected</code>, <code>CreateInstructionFromInboxHandler.RejectInboxMessageAsync</code>.<br>
+<b>Not chosen:</b> a Kafka dead-letter topic (harder to query, limited retention); a <code>Rejected</code> status on the inbox <i>as well as</i> the table. We had both, saw the redundancy, and removed the status.</p></div>
+
+<div class="card"><h3>Repository</h3>
+<p><b>What:</b> an interface per aggregate, written in business words ("lock due Pending instructions", "has an active instruction for this annuity?"), implemented with EF Core or SQL.<br>
+<b>Why:</b> handlers don't know about EF, SQL or locking hints; unit tests use fakes; the storage can change without touching the business rules.<br>
+<b>Where:</b> interfaces in <code>Domain.Repository/</code> (<code>IPaymentInstructionRepository</code>, <code>IInboxRepository</code>, <code>IOutboxStore</code>, <code>IArchiveStore</code>, <code>IPaymentInstructionReadStore</code>), implementations in <code>Infrastructure.Persistence/Repositories/</code>, fakes in <code>tests/PaymentInstructions.UnitTests/Fakes/</code>.<br>
+<b>Not chosen:</b> using <code>DbContext</code> directly in handlers. It's fewer files, but it ties business logic to EF and makes tests need a database.</p></div>
+
+<div class="card"><h3>Unit of work</h3>
+<p><b>What:</b> repositories only <i>stage</i> changes; one <code>SaveChangesAsync</code> (or <code>ExecuteInTransactionAsync</code> for claims) commits everything together.<br>
+<b>Why:</b> the instruction, its audit row, its outbox event and the inbox row's new status are saved all together or not at all.<br>
+<b>Where:</b> <code>Domain.UnitOfWork/IPaymentInstructionsUnitOfWork.cs</code>, <code>Infrastructure.Persistence/UnitOfWork/PaymentInstructionsUnitOfWork.cs</code>. Unique-index violations surface as <code>DuplicateKeyException</code>, row-version clashes as <code>ConcurrencyConflictException</code> (both in <code>Domain.UnitOfWork/Exceptions/</code>).<br>
+<b>Not chosen:</b> each repository saving itself, which leads to partial saves and no single transaction.</p></div>
+
+<div class="card"><h3>State machine (rich domain model)</h3>
+<p><b>What:</b> <code>PaymentInstruction</code> owns its status. Methods like <code>ClaimForSubmission</code>, <code>MarkSucceeded</code>, <code>MarkOutcomeUnknown</code> and <code>MarkLeaseExpired</code> check the current status (<code>EnsureStatus</code>), change it (<code>MoveTo</code>), increment <code>StatusVersion</code> and record the transition.<br>
+<b>Why:</b> an invalid jump (Succeeded back to Pending) throws <code>InvalidStatusTransitionException</code>; every change is audited; the rules are unit-tested without a database.<br>
+<b>Where:</b> <code>Domain.Entities/PaymentInstruction.cs</code>, <code>Domain.Entities/StatusTransition.cs</code>, <code>Domain.Entities/Enums/PaymentInstructionStatus.cs</code>.<br>
+<b>Not chosen:</b> handlers setting <code>Status = ...</code> freely. It's simpler, but nothing would stop an invalid change.</p></div>
+
+<div class="card"><h3>Competing consumers on a table queue (<code>UPDLOCK, READPAST, ROWLOCK</code>)</h3>
+<p><b>What:</b> each worker claims a batch with <code>SELECT TOP (@batchSize) … WITH (UPDLOCK, READPAST, ROWLOCK)</code> inside a short transaction: lock the rows, skip rows someone else holds, mark them, commit.<br>
+<b>Why:</b> several copies of the service can run at once and never take the same row; nobody waits on anybody.<br>
+<b>Where:</b> <code>Infrastructure.Persistence/Sql/InstructionSql.cs</code> (<code>LockDueForSubmission</code>, <code>LockDueForReconciliation</code>, <code>LockDueInbox</code>). It's raw SQL because EF can't express table hints. Column lists are constants and every value is a parameter, so there's no injection risk.<br>
+<b>Not chosen:</b> a single worker (no scale, a single point of failure); leader election (more moving parts); a separate message queue per step (more infrastructure, and the state lives in SQL anyway).</p></div>
+
+<div class="card"><h3>Lease</h3>
+<p><b>What:</b> <code>LeaseExpiresAtUtc = now + 30 s</code>, written when the row becomes Submitting.<br>
+<b>Why:</b> the database lock ends at the claim's commit, <i>before</i> the slow HTTP call. The lease covers the call: if no outcome is recorded in time, the worker is presumed dead and reconciliation <b>asks first</b>.<br>
+<b>Where:</b> <code>PaymentInstruction.ClaimForSubmission</code>, <code>IsLeaseExpired</code>, <code>MarkLeaseExpired</code>; the SQL check <code>[StatusId] = 2 AND [LeaseExpiresAtUtc] &lt; @nowUtc</code> in <code>LockDueForReconciliation</code>; set by <code>ProcessingOptions.SubmissionLease</code>.<br>
+<b>Not chosen:</b> holding the database lock during the HTTP call. That keeps a connection and a transaction open for seconds, and a crash rolls the row back to Pending, so it would be <b>resent blindly</b>.</p></div>
+
+<div class="card"><h3>Optimistic concurrency (row version)</h3>
+<p><b>What:</b> a SQL Server <code>rowversion</code> column. EF adds <code>WHERE RowVersion = @original</code> to every update.<br>
+<b>Why:</b> a slow worker that comes back late can't overwrite a newer status set by reconciliation.<br>
+<b>Where:</b> <code>Infrastructure.Persistence/Mappings/PaymentInstructionConfiguration.cs</code>; the clash becomes <code>ConcurrencyConflictException</code>.<br>
+<b>Not chosen:</b> pessimistic locks for everything, which would mean locks held across network calls.</p></div>
+
+<div class="card"><h3>Idempotency key</h3>
+<p><b>What:</b> the instruction's reference (<code>P-12345</code>) is sent as the <code>Idempotency-Key</code> header on <b>every</b> attempt.<br>
+<b>Why:</b> if a request does land twice, the Payment Service returns the original result instead of paying again. This is the same idea as Stripe's <code>Idempotency-Key</code>.<br>
+<b>Where:</b> <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>, <code>Constants/PaymentServiceHeaders.cs</code>. The reference comes from a SQL sequence: <code>Infrastructure.Persistence/Repositories/ReferenceGenerator.cs</code>. The mock enforces it in <code>src/MockPaymentService/Payments/PaymentLedger.cs</code>.<br>
+<b>Not chosen:</b> a new key per attempt, which turns every resend into a possible second payment.</p></div>
+
+<div class="card"><h3>Reconciliation ("ask before acting")</h3>
+<p><b>What:</b> for Unknown rows and expired leases, <code>GET /payments/{reference}</code>, then act on the answer.<br>
+<b>Why:</b> after a timeout only the Payment Service knows the truth. Asking turns "unknown" into a fact without risking a second payment.<br>
+<b>Where:</b> <code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code>, <code>Application.BackgroundJobs/ReconciliationWorker.cs</code>.<br>
+<b>Not chosen:</b> resending on timeout (a duplicate), marking it Failed (a false failure, and probably a second instruction later), or waiting for a person every time (slow; people are the last resort).</p></div>
+
+<div class="card"><h3>Exponential backoff with jitter</h3>
+<p><b>What/why:</b> section 7. <b>Where:</b> <code>Application.Helpers/RetryBackoff.cs</code>, settings in <code>RetryBackoffOptions</code>; randomness goes through <code>IRandomSource</code>, so tests are deterministic. <b>Not chosen:</b> a fixed interval, which makes everything retry together.</p></div>
+
+<div class="card"><h3>Circuit breaker + per-attempt timeout (Polly)</h3>
+<p><b>What/why:</b> stop calling a Payment Service that keeps failing, for 30 s; never wait longer than 5 s for one answer. <b>Where:</b> <code>Application.Thirdparty.PaymentApi/Extensions/PaymentServiceRegistration.cs</code>; the open/closed state is the <code>circuit_breaker_open</code> metric. <b>Not chosen:</b> no breaker, which keeps hammering a service that is already down and ties up workers.</p></div>
+
+<div class="card"><h3>Ports and adapters for everything external</h3>
+<p><b>What:</b> the domain defines interfaces (<code>Domain.Interfaces/IPaymentServiceClient</code>, <code>IAnnuityEligibilityService</code>, <code>IEventPublisher</code>); infrastructure implements them.<br>
+<b>Why:</b> eligibility is a stub today (<code>Application.Thirdparty.EligibilityApi/Clients/StubAnnuityEligibilityService.cs</code>) and becomes a real HTTP client without the handlers changing; tests swap in fakes.</p></div>
+
+<div class="card"><h3>Clean architecture in the TFG project layout</h3>
+<p><b>What:</b> Domain (entities, interfaces, repositories) &larr; Application (handlers, workers, clients) &larr; Infrastructure (SQL, Kafka, Vault, metrics) &larr; Presentation.Api (the host). One concern per project.<br>
+<b>Why:</b> business rules don't depend on Kafka, SQL or HTTP; project references make a wrong dependency a <b>compile error</b>; anyone who knows the TFG codebase finds things immediately.<br>
+<b>Not chosen:</b> one big project (quick to start, easy to tangle); MediatR/CQRS (we have six use cases, and plain injected handlers are easier to follow); Hangfire (the database is already our queue, so hosted services are enough).</p></div>
+
+<div class="card"><h3>Security patterns</h3>
+<p><b>Gateway</b> (one front door, token and scope check, rate limit): <code>src/Gateway/</code> (<code>Security/SecuritySetup.cs</code>, <code>RateLimiting/</code>, routes in <code>appsettings.json</code>). <b>The service re-checks the token</b> too (defence in depth): <code>Presentation.Api</code>. <b>Client-credentials tokens</b>, cached and refreshed early: <code>Application.Authentication/Clients/ClientCredentialsTokenProvider.cs</code>, attached by <code>Handlers/BearerTokenHandler.cs</code>. <b>Secrets from Vault</b> (<code>VAULT:path:key</code> values resolved at start-up): the <code>Infrastructure.Vault</code> project. <b>Kafka least privilege</b>: SASL users and ACLs in <code>deploy/kafka/init-topics.sh</code>.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="code-map">11. Where everything happens: the code map</h2>
+<p>Follow one activation from start to finish. Project paths are under <code>src/PaymentInstructions.</code> unless they start with <code>src/</code>. Put a breakpoint on the method in the third column to watch each step.</p>
 <div class="table-wrap"><table>
-<tr><th>Pattern</th><th>In one sentence</th><th>Why here</th></tr>
-<tr><td><b>Inbox</b></td><td>Save every incoming message before acting on it.</td><td>A crash never loses a message, and duplicates are caught at the door.</td></tr>
-<tr><td><b>Outbox</b></td><td>Write the event in the same save as the change; publish it afterwards.</td><td>The database and Kafka can never disagree about what happened.</td></tr>
-<tr><td><b>Dead-letter store</b></td><td>Bad messages move to <code>RejectedInboxMessage</code> with a reason.</td><td>The inbox stays lean, nothing is thrown away, and you can query why with plain SQL.</td></tr>
-<tr><td><b>Repository</b></td><td>One class per table that hides how data is read and written (EF Core or SQL).</td><td>Business logic talks about "pending instructions", not SQL. It can be tested with a fake, and the database can change without touching the logic.</td></tr>
-<tr><td><b>Unit of work</b></td><td>Collect all the changes, then save them together in one transaction.</td><td>An instruction, its audit row and its event are saved all together or not at all.</td></tr>
-<tr><td><b>State machine</b></td><td>The instruction itself decides which status changes are allowed.</td><td>You can't jump from Succeeded back to Pending by mistake; every change is checked and recorded.</td></tr>
-<tr><td><b>Competing consumers</b></td><td>Several workers share one queue (a table) safely.</td><td>Scale out by adding copies; <code>UPDLOCK, READPAST</code> keeps them apart.</td></tr>
-<tr><td><b>Lease</b></td><td>A time-limited claim written to the database.</td><td>A crashed worker's job is recovered safely (section 8).</td></tr>
-<tr><td><b>Optimistic concurrency</b></td><td>Save only if the row is unchanged since you read it.</td><td>No locks during slow network calls; stale writes are refused.</td></tr>
-<tr><td><b>Idempotency key</b></td><td>Send the same reference every time you ask the Payment Service to pay one instruction.</td><td>A resend can never become a second payment.</td></tr>
-<tr><td><b>Reconciliation</b></td><td>When unsure, ask before acting.</td><td>A timeout is treated as "unknown", never as "failed" or "try again".</td></tr>
-<tr><td><b>Exponential backoff + jitter</b></td><td>Wait longer after each failure, with a little randomness.</td><td>Gives a struggling service room to recover, without everyone retrying at once.</td></tr>
-<tr><td><b>Circuit breaker + timeout</b> (Polly)</td><td>Stop calling a service that keeps failing, for a short while.</td><td>Protects both sides when the Payment Service is down.</td></tr>
-<tr><td><b>Clean architecture</b> (TFG layout)</td><td>Domain &larr; Application &larr; Infrastructure &larr; Presentation.</td><td>Business rules don't depend on Kafka, SQL or HTTP; tests enforce the layering.</td></tr>
+<tr><th>Step</th><th>Who runs it</th><th>Method</th><th>File</th></tr>
+<tr><td>1. Message arrives, saved to the inbox</td><td>Activation consumer</td><td><code>SaveToInboxThenStoreOffsetAsync</code> &rarr; <code>AnnuityActivatedHandler.SaveToInboxAsync</code></td><td><code>Infrastructure.Kafka/Consumers/ActivationConsumerWorker.cs</code>, <code>Application.Handlers/Kafka/Consumers/AnnuityActivatedHandler.cs</code></td></tr>
+<tr><td>2. Inbox rows claimed</td><td>Instruction creator (every 1 s)</td><td><code>CreateInstructionsFromInboxAsync</code> &rarr; <code>ClaimReceivedMessagesAsync</code> (SQL <code>LockDueInbox</code>)</td><td><code>Application.Service/Handlers/CreateInstructionFromInboxHandler.cs</code>, <code>Infrastructure.Persistence/Sql/InstructionSql.cs</code></td></tr>
+<tr><td>3. Validated</td><td>Instruction creator</td><td><code>ValidateAndCreateInstructionAsync</code></td><td><code>Application.Validators/V1/AnnuityActivatedV1Validator.cs</code> (FluentValidation), <code>Application.Helpers/ActivationJson.cs</code></td></tr>
+<tr><td>4. Eligibility checked</td><td>Instruction creator</td><td><code>IAnnuityEligibilityService</code></td><td><code>Application.Thirdparty.EligibilityApi/Clients/StubAnnuityEligibilityService.cs</code></td></tr>
+<tr><td>5a. Instruction created</td><td>Instruction creator</td><td><code>PaymentInstruction.Create</code>, reference from <code>ReferenceGenerator</code></td><td><code>Domain.Entities/PaymentInstruction.cs</code>, <code>Infrastructure.Persistence/Repositories/ReferenceGenerator.cs</code></td></tr>
+<tr><td>5b. …or rejected</td><td>Instruction creator</td><td><code>RejectInboxMessageAsync</code> &rarr; <code>InboxMessage.Reject</code> &rarr; <code>InboxRepository.MoveToRejected</code></td><td><code>Domain.Entities/InboxMessage.cs</code>, <code>Infrastructure.Persistence/Repositories/InboxRepository.cs</code></td></tr>
+<tr><td>6. Audit + outbox rows added on every save</td><td>Every save</td><td><code>PaymentInstructionsDbContext.SaveChangesAsync</code></td><td><code>Infrastructure.Persistence/Context/PaymentInstructionsDbContext.cs</code>, <code>Factories/OutboxMessageFactory.cs</code></td></tr>
+<tr><td>7. Claimed for submission (lease set)</td><td>Submission worker (every 1 s)</td><td><code>ClaimPendingInstructionsAsync</code> &rarr; <code>PaymentInstruction.ClaimForSubmission</code></td><td><code>Application.Service/Handlers/SubmitDueInstructionsHandler.cs</code></td></tr>
+<tr><td>8. Sent to the Payment Service</td><td>Submission worker</td><td><code>SendToPaymentServiceAsync</code> &rarr; <code>PaymentServiceClient.SubmitAsync</code> (outcome classification)</td><td><code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>, request built by <code>Application.Service/Mappers/PaymentSubmissionMapper.cs</code></td></tr>
+<tr><td>9. Unknown / lease expired resolved</td><td>Reconciliation worker (every 1 s)</td><td><code>CheckStatusWithPaymentServiceAsync</code>, <code>MarkLeaseExpired</code></td><td><code>Application.Service/Handlers/ReconcileInstructionsHandler.cs</code></td></tr>
+<tr><td>10. Events published</td><td>Outbox publisher (every 1 s)</td><td><code>PublishUnsentEventsAsync</code> &rarr; <code>KafkaEventPublisher.PublishAsync</code></td><td><code>Application.Service/Handlers/PublishOutboxHandler.cs</code>, <code>Infrastructure.Kafka/Producers/KafkaEventPublisher.cs</code></td></tr>
+<tr><td>11. Finished rows archived</td><td>Archive job (02:00 UTC)</td><td><code>ArchiveFinishedMessagesAsync</code></td><td><code>Application.Service/Handlers/ArchiveFinishedMessagesHandler.cs</code>, <code>Infrastructure.Persistence/Sql/ArchiveSql.cs</code></td></tr>
+<tr><td>12. Status read by another system</td><td>Status API through the gateway</td><td><code>MapStatusEndpoints</code></td><td><code>Presentation.Api/Endpoints/StatusEndpoints.cs</code>, <code>Infrastructure.Persistence/Repositories/PaymentInstructionReadStore.cs</code>, <code>src/Gateway/</code></td></tr>
 </table></div>
 
-<footer>Payment instruction service: how it works. Matches the code on <code>feature/lean-inbox</code>.</footer>
+<h3>Everything else</h3>
+<div class="table-wrap"><table>
+<tr><th>Concern</th><th>Where</th></tr>
+<tr><td>The shared job loop (timer, error handling, tracing span per run)</td><td><code>Application.BackgroundJobs/PollingWorker.cs</code>; one subclass per job in the same folder</td></tr>
+<tr><td>All settings and their defaults</td><td><code>Application.Models/Configuration/*Options.cs</code>; values in <code>Presentation.Api/appsettings.json</code></td></tr>
+<tr><td>Table design, indexes and constraints</td><td><code>Infrastructure.Persistence/Mappings/*Configuration.cs</code>; history in <code>Migrations/</code></td></tr>
+<tr><td>Metrics names and implementation</td><td><code>Domain.Observability/Metrics/MetricNames.cs</code>, <code>Infrastructure.Observability/Metrics/PrometheusPaymentInstructionMetrics.cs</code></td></tr>
+<tr><td>Alert rules and their tests</td><td><code>monitoring/prometheus/alerts.yml</code>, <code>monitoring/prometheus/tests/alerts_test.yml</code></td></tr>
+<tr><td>Kafka topics, users and ACLs</td><td><code>deploy/kafka/init-topics.sh</code>, <code>deploy/kafka/start-broker.sh</code></td></tr>
+<tr><td>Mock Payment Service and its fault modes</td><td><code>src/MockPaymentService/</code> (<code>Behaviour/BehaviourMode.cs</code>, <code>Payments/PaymentLedger.cs</code>)</td></tr>
+<tr><td>The proof of P-12345</td><td><code>tests/PaymentInstructions.IntegrationTests/EndToEnd/PaymentInstructionFlowTests.cs</code></td></tr>
+<tr><td>Demo and helper scripts</td><td><code>scripts/</code>: <code>publish-activation.sh</code>, <code>show-data.sh</code>, <code>mock-behaviour.sh</code>, <code>status.sh</code>, <code>reset-data.sh</code></td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="assignment">12. Answering the assignment</h2>
+<p>The full written answer is <code>docs/case-study-response.md</code>. This is the short version, with <b>what you can prove</b> and how.</p>
+
+<h3>The eight things the service must do</h3>
+<div class="table-wrap"><table>
+<tr><th>The brief says the service must…</th><th>How we do it</th><th>Prove it with</th></tr>
+<tr><td>1. Validate the request</td><td>FluentValidation on the inbox payload; a bad message is rejected with the field named</td><td>Scenarios H, I, J; validator unit tests</td></tr>
+<tr><td>2. Confirm the annuity is eligible</td><td>The eligibility port (a stub), with retries when it's down</td><td>Scenarios K, L, M</td></tr>
+<tr><td>3. Create a payment instruction</td><td>One transaction: instruction + audit + outbox + inbox Processed</td><td>Scenario A; <code>SameActivationConsumedTwice_CreatesOneInstruction</code></td></tr>
+<tr><td>4. Submit it to the Payment Service</td><td>Submission worker, the reference as the idempotency key</td><td>Scenario A; <code>SubmitAsync_Success_SendsTheReferenceAsTheIdempotencyKeyAndIsAccepted</code></td></tr>
+<tr><td>5. Track the status</td><td>The state machine on the row, with an audit row per change</td><td><code>GET …/{id}/history</code>; <code>vw_PaymentInstructionAudit</code></td></tr>
+<tr><td>6. Process success or failure responses</td><td>Outcome classification (section 7)</td><td>Scenarios A–E</td></tr>
+<tr><td>7. Make the latest status available</td><td>Compacted Kafka topic (push) and the status API through the gateway (pull)</td><td><code>scripts/watch-status-topic.sh</code>; <code>scripts/status.sh</code></td></tr>
+<tr><td>8. Keep enough for audit and investigation</td><td>The original message (inbox, rejected table, archive); the audit with the trace id; logs, metrics, traces</td><td><code>show-data.sh</code>; Jaeger; Prometheus</td></tr>
+</table></div>
+
+<h3>The five tasks</h3>
+<div class="table-wrap"><table>
+<tr><th>Task</th><th>Your answer in one breath</th></tr>
+<tr><td><b>1. Solution design</b></td><td>Event in, saved to an inbox; a state machine per instruction in SQL Server; small background jobs that hand over through the database; a transactional outbox to a compacted topic; reconciliation for unknown outcomes; a gateway in front of a read-only API. Diagrams: <code>docs/architecture.md</code> sections 3, 5, 6, 7.</td></tr>
+<tr><td><b>2. Working code</b></td><td>.NET 10, Clean Architecture; everything runs with <code>docker compose up</code>; 338 tests (219 unit, 49 integration on a real SQL Server, 46 mock, 24 gateway).</td></tr>
+<tr><td><b>3. P-12345</b></td><td>The timeout becomes <b>Unknown</b>, never Failed; nothing is resent; reconciliation asks by reference and records <b>Succeeded</b>; if it was never received, we resend with the <b>same key</b>. Duplicate, lost, inconsistent and endless are each blocked by a named mechanism (section 6 and <code>docs/case-study-response.md</code> §3).</td></tr>
+<tr><td><b>4. Production readiness</b></td><td>Structured logs with references, never client data; Prometheus metrics; OpenTelemetry traces linked from the audit rows; 8 tested alert rules; health checks; Vault, tokens, ACLs, least-privilege SQL.</td></tr>
+<tr><td><b>5. Engineering judgement</b></td><td>Simplified: one process, stubs, dev-mode Vault, no TLS inside Docker, polling. Before production: TLS/mTLS, real eligibility, an operator screen, settlement-file reconciliation, CI. Tenfold: split and scale the workers, more partitions, partition the tables, webhooks.</td></tr>
+</table></div>
+
+<h3>What you can prove, live or with a test</h3>
+<div class="table-wrap"><table>
+<tr><th>Claim</th><th>Live</th><th>Test</th></tr>
+<tr><td>A processed-then-timed-out payment is paid <b>exactly once</b></td><td><code>mock-behaviour.sh process-then-timeout</code>, publish, then <code>mock-behaviour.sh payments</code> shows 1 execution</td><td><code>P12345_ProcessedButTimedOut_IsCheckedNotResentAndEndsSucceededWithExactlyOnePayment</code></td></tr>
+<tr><td>A resend after "never received" still pays once</td><td><code>mock-behaviour.sh slow</code></td><td><code>TimedOutAndNeverReceived_IsResentWithTheSameReferenceAndPaidOnce</code></td></tr>
+<tr><td>Retries stop</td><td><code>mock-behaviour.sh unavailable 10</code> &rarr; ManualReview after ~2.5 min</td><td><code>PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview</code></td></tr>
+<tr><td>The same event twice gives one instruction</td><td>Publish the same <code>eventId</code> twice</td><td><code>SameActivationConsumedTwice_CreatesOneInstruction</code></td></tr>
+<tr><td>Two workers never take the same row</td><td>&ndash;</td><td><code>LockDueForSubmissionAsync_TwoWorkersAtOnce_NeverLockTheSameInstruction</code></td></tr>
+<tr><td>A crashed worker's payment is recovered safely</td><td>Stop the service mid-call, restart</td><td><code>ReconcileDueAsync_SubmittingWithExpiredLease_TreatsItAsUnknownAndChecks</code></td></tr>
+<tr><td>A timeout is never retried as a POST</td><td>&ndash;</td><td><code>SubmitAsync_ThroughTheResiliencePipeline_TimeoutIsUnknownAndThePostIsNeverRetried</code></td></tr>
+<tr><td>No token, no access</td><td><code>curl localhost:8080/api/v1/payment-instructions</code> &rarr; 401</td><td>Gateway tests</td></tr>
+<tr><td>Only the activation system can publish activations</td><td>Publish as another Kafka user &rarr; <code>TopicAuthorizationException</code></td><td>&ndash;</td></tr>
+<tr><td>Alerts fire when they should</td><td>Prometheus <i>Alerts</i> tab</td><td><code>promtool test rules</code></td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="questions">13. Questions you may be asked, with answers</h2>
+<p>Grouped by topic. Click a question to open its answer. Each answer says <b>what</b>, <b>why</b>, and <b>where</b> in the code, so you can show it.</p>
+
+<h3>The P-12345 problem and idempotency</h3>
+<details><summary>Walk me through P-12345: processed, but our request timed out.</summary>
+<p>Before the call, P-12345 is already committed as <b>Submitting</b> with attempt 1 and a 30 s lease. We POST with <code>Idempotency-Key: P-12345</code>. The Payment Service pays, but no answer arrives within 5 s, so Polly's timeout fires and <code>PaymentServiceClient</code> classifies it as <b>Unknown</b>. The submission worker saves Unknown with a next-check time and <b>does not resend</b>. The reconciliation worker calls <code>GET /payments/P-12345</code>, learns it succeeded, and saves <b>Succeeded</b> with the external payment id. Each step writes an audit row and an outbox event, so consumers see Unknown, then Succeeded, as status versions 3 and 4. The end-to-end test asserts exactly one execution at the mock.</p></details>
+
+<details><summary>Why not just retry the POST? The key makes it safe, doesn't it?</summary>
+<p>The key makes a resend <i>safe</i> if the provider honours it, but resending is still <i>guessing</i>. Asking first has three advantages: we learn the real outcome (and the external payment id); we don't rely on the provider's key retention window (keys often expire after 24 hours); and an Unknown status shows up in metrics and alerts instead of being hidden inside an HTTP retry. So: <b>check first</b>, resend only if the Payment Service says it never received it, and even then with the same key. Defence in depth.</p></details>
+
+<details><summary>What if the Payment Service doesn't support idempotency keys or a status lookup?</summary>
+<p>That's assumption A1, and I'd confirm it with the provider first. Without it, an Unknown instruction is <b>never resent automatically</b>. It's held, and resolved against the provider's settlement or report file (a daily reconciliation job), and if that's still unclear it goes to ManualReview. You trade speed for safety, which is the right trade with money. The state machine already supports this; only the reconciliation source changes.</p></details>
+
+<details><summary>Is "exactly once" actually possible?</summary>
+<p>Not as delivery: networks only give "at most once" or "at least once". We choose <b>at least once</b> everywhere (redeliver rather than lose) and make every step <b>idempotent</b>: unique indexes on the inbox, one instruction per event, the idempotency key at the Payment Service, event ids and status versions on outgoing events. At-least-once delivery plus idempotent processing gives <b>effectively once</b>.</p></details>
+
+<details><summary>Why is a 409 or "idempotency key reused" treated as Unknown, not Failed?</summary>
+<p>It means the Payment Service already has something under that key. That could be our own earlier attempt that did go through. Calling it Failed could lead to a second instruction and a second payment. Calling it Unknown sends it to reconciliation, which asks what actually happened. Rule: <b>if it might have been processed, it's Unknown</b>. Test: <code>SubmitAsync_IdempotencyKeyReusedWithADifferentBody_IsUnknownNotRejected</code>.</p></details>
+
+<details><summary>What's the difference between "connection refused" and "connection dropped"?</summary>
+<p>Refused means the request never left, so it's safe to retry: transient, back to Pending. Dropped <i>after</i> sending means the Payment Service may have acted, so it's Unknown. <code>PaymentServiceClient</code> tells them apart (<code>IsNotSent</code>) and returns <code>ConnectionRefused</code> or <code>ConnectionDropped</code> accordingly.</p></details>
+
+<h3>Retries and failures</h3>
+<details><summary>Are retries only in the background jobs, or do we retry in-process too?</summary>
+<p>Both, deliberately different. <b>Business retries</b> live in the jobs and the database (<code>NextAttemptAtUtc</code>, attempt counters, limits, ManualReview): payment submission, status checks, eligibility. <b>Technical retries</b> are short, in memory, and only for safe operations: Polly retries a status <b>GET</b> twice; the Kafka producer retries sends with idempotence on; the consumer retries saving the same message every 5 s. The payment <b>POST is never retried in-process</b>. Section 7 lists all 12 places with their files.</p></details>
+
+<details><summary>How do you stop endless retries?</summary>
+<p>Every business retry has a counter on the row and a limit in configuration: 5 submissions, 10 status checks, 5 eligibility attempts. The waits grow exponentially to a 15-minute cap, with jitter. The circuit breaker stops calls while the service is down. At the limit the row goes to <b>ManualReview</b> (or inbox <b>Failed</b>), with a metric and an alert. Test: <code>PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview</code> (the mock receives exactly the limit, with zero executions).</p></details>
+
+<details><summary>The Kafka consumer and the outbox retry "until it works". Isn't that endless?</summary>
+<p>They're endless by design, because giving up would mean <b>losing</b> a message or an event. But they're not silent: the consumer's lag grows and <code>activation_consumer_errors_total</code> rises; the outbox's <code>outbox_oldest_unpublished_age_seconds</code> fires an alert after 5 minutes. They also don't hammer anything: the consumer waits 5 s, the outbox retries once a second and only for the oldest event. Infrastructure outages are fixed by people; payment decisions are bounded by limits.</p></details>
+
+<details><summary>Why isn't there a SQL retry policy (EnableRetryOnFailure)?</summary>
+<p>Honest answer: it isn't configured. Every job step is re-runnable, so a transient SQL error just means the batch runs again on the next tick (1 s later) with nothing half-saved, because each step is one transaction. EF's retrying strategy also needs explicit transactions wrapped in <code>CreateExecutionStrategy()</code>, which our unit of work would have to adopt. Before production I'd add it for Azure SQL-style transient errors. It's a small change in <code>Infrastructure.Persistence/Extensions/ServiceCollectionExtensions.cs</code> and <code>PaymentInstructionsUnitOfWork</code>.</p></details>
+
+<details><summary>Why does a 401 from the Payment Service count as transient?</summary>
+<p>A 401 means our call was refused at the door: the payment wasn't processed, so retrying is safe. If it keeps happening (wrong credentials), the instruction reaches ManualReview after 5 attempts, and the failure-rate alert fires well before that.</p></details>
+
+<details><summary>What does the circuit breaker do to a payment?</summary>
+<p>When it's open, the call isn't made at all (<code>BrokenCircuitException</code>), so we know nothing was sent: transient, back to Pending with backoff. For a status GET it means "inconclusive, check later". The state is exported as <code>circuit_breaker_open</code>, with an alert if it stays open for more than 5 minutes.</p></details>
+
+<h3>Concurrency and state</h3>
+<details><summary>What stops two copies of the service sending the same instruction?</summary>
+<p>Three layers. (1) <b>Claiming</b> with <code>UPDLOCK, READPAST, ROWLOCK</code>: two workers get different rows. (2) The row becomes <b>Submitting</b> before the call, and the submission query only takes Pending, so nobody picks it up again. (3) <b>RowVersion</b>: a stale write is refused. And underneath it all, the idempotency key. Test: <code>LockDueForSubmissionAsync_TwoWorkersAtOnce_NeverLockTheSameInstruction</code>.</p></details>
+
+<details><summary>Why a lease? Why 30 seconds?</summary>
+<p>The database lock ends when the claim commits, before the HTTP call (we never hold a lock during a network call). If the worker then dies, the row would sit in Submitting forever. The lease is the written-down deadline: once it has passed, reconciliation takes the row, marks it Unknown (<code>LEASE_EXPIRED</code>) and asks. 30 s is far longer than the 5 s HTTP timeout, so a healthy worker always records its outcome before the lease expires. It's configurable (<code>SubmissionLease</code>).</p></details>
+
+<details><summary>What if a worker is slow rather than dead, and finishes after the lease has expired?</summary>
+<p>Both it and reconciliation try to save the same row. The row version lets only the first one succeed; the second gets <code>ConcurrencyConflictException</code> and its change is discarded. Whichever wins, the truth comes from the Payment Service (reconciliation asks it), so the final state is correct and nothing was sent twice.</p></details>
+
+<details><summary>Two activations for the same annuity arrive at the same moment. What happens?</summary>
+<p>The creator checks <code>HasActiveInstructionAsync</code>, but two copies can both pass that check. The database is the backstop: <code>UX_PaymentInstruction_ActivePerAnnuity</code> (unique per annuity, excluding Failed and Cancelled) lets only one insert succeed. The loser's save fails, its changes are discarded, and the inbox row stays Received. On the next pass the check sees the active instruction and rejects it as <b>ActiveInstructionExists</b>.</p></details>
+
+<details><summary>How do you keep the status, its history and its event consistent?</summary>
+<p>They're written in one transaction. The domain records each transition; <code>PaymentInstructionsDbContext.SaveChangesAsync</code> turns each one into an audit row and an outbox row before committing. All of it commits, or none of it. <code>StatusVersion</code> orders the history and lets consumers ignore old events.</p></details>
+
+<h3>Kafka and events</h3>
+<details><summary>Why consume an event instead of exposing a POST endpoint?</summary>
+<p>The brief says "once an annuity has been activated", which is an event that already happened. Kafka gives us replay, ordering per annuity (the key is <code>annuityId</code>), and no coupling to the caller's availability. With no POST there's exactly one way in, so only one path needs securing and deduplicating. If a synchronous POST were required, it would write to the same inbox and return <code>202 Accepted</code>.</p></details>
+
+<details><summary>Why EnableAutoCommit = true but EnableAutoOffsetStore = false?</summary>
+<p>"Store" marks an offset as done; "commit" periodically sends the stored offsets to Kafka. We store an offset <b>only after</b> the inbox save succeeds, and let the client commit those in the background. So a crash can only cause a redelivery (absorbed by the unique indexes), never a skipped message.</p></details>
+
+<details><summary>Why is the status topic compacted?</summary>
+<p>Kafka keeps at least the <b>latest event per key</b> (the instruction id) forever, and drops older ones. A new consuming system can read the topic from the start and rebuild the current status of every instruction without calling our API.</p></details>
+
+<details><summary>How are status events kept in order?</summary>
+<p>Same key, same partition, so Kafka keeps them in order per instruction. The outbox publisher sends oldest first and <b>stops at the first failure</b>, so a later event can't overtake an earlier one. The producer is idempotent, so retries don't reorder or duplicate. Each event carries <code>statusVersion</code>, so a consumer can discard anything older than what it has.</p></details>
+
+<details><summary>What if the outbox publishes an event and crashes before marking it published?</summary>
+<p>It's published again on restart: at least once. Consumers deduplicate by <code>eventId</code> or by <code>statusVersion</code> (ignore any version they've already seen). Losing an event would be worse than a duplicate, so this is the deliberate side to err on.</p></details>
+
+<details><summary>How do you handle event schema changes?</summary>
+<p>Every event carries <code>schemaVersion</code>; version 1 is understood and anything else is rejected as <code>UnsupportedSchemaVersion</code> (saved, not lost). A breaking change gets a new version and a new topic (<code>.v2</code>), so old and new consumers run side by side. Before production I'd add a schema registry so producers can't publish an incompatible schema.</p></details>
+
+<details><summary>Why must the inbox be kept longer than the Kafka topic?</summary>
+<p>The inbox is our duplicate detector. If we deleted inbox rows after 3 days but Kafka kept messages for 7, a redelivered 5-day-old message would look new and create a second instruction. So the inbox keeps 30 days and the topic 7, and the archive job <b>refuses to run</b> if that order is ever reversed (<code>ArchiveFinishedMessagesHandler</code>).</p></details>
+
+<h3>Database</h3>
+<details><summary>Why SQL Server, and why raw SQL for some queries when you use EF?</summary>
+<p>SQL Server gives ACID transactions, filtered unique indexes, <code>UPDLOCK/READPAST</code> work queues, sequences and <code>OUTPUT INTO</code> for one-statement archiving, and it's what I support in production (I can show the data in SSMS). EF handles mapping, change tracking and row versions; raw SQL is used only where EF can't express it: the locking hints and the archive moves. Those are constants with parameters, never string-built values.</p></details>
+
+<details><summary>Why status lookup tables with TINYINT instead of strings?</summary>
+<p>A foreign key means an invalid status can't be stored; a TINYINT is small in every index (and the "due" indexes are on status); the names are still readable through the <code>vw_*</code> views. The enum values are never renumbered, and the retired inbox status 3 (Rejected) is never reused.</p></details>
+
+<details><summary>Why filtered indexes?</summary>
+<p>Workers query every second for <i>due unfinished</i> rows. A filtered index (for example only Pending and Unknown rows) holds just those few rows, not millions of finished ones, so the poll stays fast as history grows. The archive job keeps the tables small as well.</p></details>
+
+<details><summary>Can the reference sequence leave gaps?</summary>
+<p>Yes: a rolled-back transaction burns a number. That's fine. A reference only needs to be <b>unique</b> and never reused (it's the idempotency key), not contiguous. A sequence gives uniqueness across many copies without a hot "last number" row.</p></details>
+
+<details><summary>Why archive instead of delete?</summary>
+<p>Audit and investigation: the original message and the event history must stay available under the retention policy. Moving to the <code>archive</code> schema keeps the working tables small and fast while keeping every row. Each batch is one <code>DELETE … OUTPUT … INTO</code> statement, so a row is moved exactly once.</p></details>
+
+<h3>Security and observability</h3>
+<details><summary>How is the service secured, end to end?</summary>
+<p>HTTP: callers get a Keycloak client-credentials token; the gateway checks issuer, audience, expiry and scope and rate-limits; the service checks the token again. Outgoing: our own token to the Payment Service, cached and refreshed early. Kafka: one SASL user per application, with ACLs (only the activation system may publish activations). SQL: the app login can read and write data but not change the schema. Secrets: Vault, one token and policy per application; nothing in config or images.</p></details>
+
+<details><summary>What's in the logs, and what's deliberately not?</summary>
+<p>In: the trace id, event id, instruction reference, status, attempt, error code, deploy version. Not in: names, ID numbers, bank details, or amounts combined with client ids, and never tokens. References let you find everything in the database (under its own access control) without the log itself holding personal data.</p></details>
+
+<details><summary>It's 02:00 and payments are stuck. What do you look at?</summary>
+<p>(1) Alerts and <code>instructions_by_status</code>: what's stuck and how many. (2) <code>oldest_unknown_age_seconds</code>, <code>circuit_breaker_open</code>, <code>payment_service_request_duration_seconds</code>, the failure rate: is it the Payment Service? (3) <code>worker_failures_total</code>, readiness, consumer lag: is it us? (4) Pick a reference, then its audit history in <code>vw_PaymentInstructionAudit</code>, then the trace id on the audit row, then the exact run in Jaeger. (5) The original message in the inbox. (6) The deploy version on the log lines: did something just change? All through references, no client data.</p></details>
+
+<details><summary>How did you validate security and correctness?</summary>
+<p>Correctness: 338 automated tests, including the P-12345 end-to-end test against a real SQL Server and the real mock; concurrency tests on real SQL Server (not an in-memory database, because locking hints and filtered indexes only behave correctly there). Security: gateway tests for 401/403 and scopes; the mock rejects calls without a valid token; live checks for a missing token and a Kafka ACL denial. Alerts: <code>promtool</code> tests.</p></details>
+
+<h3>Design choices and judgement</h3>
+<details><summary>Why .NET and not Java/Spring Boot?</summary>
+<p>It's the stack I build and support in production, so I can defend every line under questioning. The patterns don't depend on the framework: Spring Kafka, Resilience4j, JPA with <code>@Version</code>, Flyway and Spring Cloud Gateway map one to one (<code>docs/architecture.md</code> §13). I'd be productive in a Spring codebase on the same design.</p></details>
+
+<details><summary>Why poll the database every second instead of something event-driven?</summary>
+<p>Polling is simple, durable (the work list <i>is</i> the table, so it survives restarts), easy to observe and cheap with filtered indexes. The costs are up to 1 s of latency and constant small queries, both fine for payment instructions. At higher scale I'd tune the interval and batch size, split the workers out, and use Payment Service webhooks for outcomes, keeping polling as the safety net.</p></details>
+
+<details><summary>Why everything in one process? Isn't that a single point of failure?</summary>
+<p>For the prototype it keeps the demo and the operations simple. Each job is a separate class with its own settings (the workers can be switched off by configuration), and the claims allow many copies, so in production you run several replicas (no single point of failure) and later split the workers into their own deployment without changing code.</p></details>
+
+<details><summary>Why no MediatR, CQRS or Hangfire?</summary>
+<p>Six use cases don't need a mediator; plain injected handlers are easier to read and debug. Reads (<code>PaymentInstructionReadStore</code>) are already separated from writes, which is the useful part of CQRS. Hangfire would add a second job store when the database is already our queue, with its own locking.</p></details>
+
+<details><summary>What would you change before production?</summary>
+<p>TLS/mTLS everywhere (<code>SASL_SSL</code> with SCRAM or OAUTHBEARER for Kafka); Vault HA with Kubernetes auth and rotation; the real eligibility API with a contract test; an operator screen for ManualReview and Failed rows; daily reconciliation against the settlement file; a schema registry; a CI pipeline; SQL retry-on-failure; load and chaos tests.</p></details>
+
+<details><summary>What's the technical debt you know about?</summary>
+<p>Eligibility is checked only at creation, not again before submission. There's no operator UI (ManualReview needs SQL). No CI pipeline, and the integration suite takes about 9 minutes. No amend or cancel flow. <code>paymentDay</code> is limited to 1–28. The status gauge counts rows on a timer. And the local Kafka shortcuts: no TLS, and an anonymous super user on the controller listener.</p></details>
+
+<details><summary>What if usage grew tenfold?</summary>
+<p>In order: (1) more replicas, then split the workers into their own deployment (the claims already support it) and tune the batch size and interval; (2) more partitions on the activation topic and more consumers, since order only matters per annuity; (3) partition the inbox and outbox by month (the archive becomes a partition switch) and add a read replica for the API; (4) Payment Service webhooks instead of polling; (5) briefly cache eligibility answers if that service becomes the bottleneck.</p></details>
+
+<details><summary>What did you simplify on purpose?</summary>
+<p>One process; stubbed eligibility; an in-memory mock Payment Service; Vault in dev mode; plain HTTP and SASL/PLAIN inside Docker; Keycloak from a file; polling; one Kafka broker with no schema registry.</p></details>
+
+<h3>AI usage</h3>
+<details><summary>How did you use AI, and where did you change or reject its output?</summary>
+<p>Claude Code as a pair programmer: it drafted the design documents, wrote code and tests test-first, and set up Docker Compose. I made the decisions: .NET, Kafka in with an inbox, security in scope, archiving, lookup tables, the TFG layout. I corrected it where it was wrong. For example, it stored rejection state twice (a status <i>and</i> a table); I spotted the redundancy and chose the lean inbox. It also once left my working copy on a branch that didn't match my database, which I caught from the logs. Everything is in <code>AI-USAGE.md</code>.</p></details>
+
+<details><summary>How do you know the AI-written code is correct?</summary>
+<p>The same way as any code: tests written first, integration tests on real infrastructure, every scenario run live in the full stack, and my own review. I can explain each decision on this page without the AI; that's the bar I held it to.</p></details>
+
+<footer>Payment instruction service: how it works. Matches the code on <code>development</code>.</footer>
 </main>
 </body>
 </html>
