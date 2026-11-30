@@ -7,3 +7,7 @@ TestResults/
 coverage/
 .env
 *.DotSettings.user
+
+# Local Visual Studio launch settings for the gateway and the mock (developer-specific)
+src/Gateway/Properties/
+src/MockPaymentService/Properties/
