@@ -37,8 +37,8 @@ flowchart LR
     subgraph svc["Payment Instruction Service"]
         c["Activation consumer"]
         cr["Instruction creator"]
-        s["Submission worker"]
-        r["Reconciliation worker"]
+        s["Instruction submitter"]
+        r["Instruction reconciler"]
         o["Outbox publisher"]
         a["Archive job (nightly)"]
         api["Status API (GET)"]
@@ -149,10 +149,10 @@ The HTTP pipeline (Polly) has a 5 s attempt timeout and a circuit breaker, and *
 
 **What happens, step by step:**
 1. P-12345 was committed as `Pending` before any call, so it can't be lost.
-2. The submission worker claims it: `Submitting`, attempt 1, lease until now + 30 s. This is committed before the call.
+2. The instruction submitter claims it: `Submitting`, attempt 1, lease until now + 30 s. This is committed before the call.
 3. `POST /payments`, `Idempotency-Key: P-12345`. The Payment Service pays, and the response is lost.
 4. The client sees a timeout and classifies it as **`Unknown`**, not `Failed`, and **does not resend**.
-5. The reconciliation worker calls `GET /payments/P-12345`. The answer is `Succeeded`, so the instruction becomes **`Succeeded`**. One audit row and one outbox event are written for each step.
+5. The instruction reconciler calls `GET /payments/P-12345`. The answer is `Succeeded`, so the instruction becomes **`Succeeded`**. One audit row and one outbox event are written for each step.
 6. Consumers receive `Unknown`, then `Succeeded`, in order, with `statusVersion` 3 and 4.
 
 If the status check says the Payment Service **never received it**, the instruction goes back to `Pending` and is resent **with the same reference**. If the first request turns up after all, the Payment Service sees the same key and returns the original result instead of paying again.

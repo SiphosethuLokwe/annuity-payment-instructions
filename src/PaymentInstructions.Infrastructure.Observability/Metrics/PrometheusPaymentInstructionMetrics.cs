@@ -108,7 +108,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
         _archived.WithLabels(MetricOutcomes.TableInbox);
         _archived.WithLabels(MetricOutcomes.TableOutbox);
 
-        foreach (string worker in new[] { WorkerNames.ActivationConsumer, WorkerNames.InstructionCreator, WorkerNames.SubmissionWorker, WorkerNames.ReconciliationWorker, WorkerNames.OutboxPublisher, WorkerNames.ArchiveJob })
+        foreach (string worker in new[] { WorkerNames.ActivationConsumer, WorkerNames.InstructionCreator, WorkerNames.InstructionSubmitter, WorkerNames.InstructionReconciler, WorkerNames.OutboxPublisher, WorkerNames.ArchiveJob })
         {
             _workerFailures.WithLabels(worker);
         }

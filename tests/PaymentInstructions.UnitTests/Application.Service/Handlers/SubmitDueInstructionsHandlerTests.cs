@@ -142,7 +142,7 @@ public sealed class SubmitDueInstructionsHandlerTests
         await Assert.ThrowsAsync<ConcurrencyConflictException>(() => Handler().SubmitPendingInstructionsAsync(CancellationToken.None));
 
         Assert.Empty(_paymentService.Submissions);
-        Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.SubmissionWorker}"));
+        Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.InstructionSubmitter}"));
     }
 
     private PaymentInstruction Pending()

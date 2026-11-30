@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Renamed the submission and reconciliation workers to `InstructionSubmitterWorker` and `InstructionReconcilerWorker`, so every worker is named after what it does (instruction creator, submitter, reconciler). The worker names, which are also the audit actor and the `worker` metrics label, are now `instruction-submitter` and `instruction-reconciler`; audit rows written earlier keep the old names.
 - The inbox no longer carries rejection state: `InboxMessage.Reject` returns the `RejectedInboxMessage` to move, the `Rejected` inbox status (3) and the `RejectionReasonCode` / `RejectionDetail` columns are removed from `InboxMessage`, `archive.InboxMessage` and `vw_InboxMessage`, and the rejection event is written from the new `RejectedInboxMessage` row. The inbox has three states: Received, Processed, Failed. The migration moves rejected rows already archived to `archive.RejectedInboxMessage`.
 - Script SQL now stops with a non-zero exit code when a statement fails (`sqlcmd -b`), instead of printing the error and carrying on.
 - The inbox repository only stages changes, like every other repository: the consumer saves new messages through the unit of work, and the instruction creator claims inbox rows inside a unit-of-work transaction (the same pattern as the submission and reconciliation claims). A unique-index violation is now reported as `DuplicateKeyException`; `ConcurrencyConflictException` means a row-version clash only.
@@ -18,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
 
 ### Added
+- `docs/how-it-works.html`: questions and answers on what happens when a rejected annuity sends a new event, what goes in the outbox and who writes it, why processing uses one transaction per save but two around the Payment Service call, and why the workers are named instruction submitter and reconciler.
 - `docs/how-it-works.html` section 15: every payload in the system (activation event, payment request and each possible response, status lookup, status and rejection events, status API and errors, mock admin), following P-12345 end to end, taken from the contract classes.
 - `docs/how-it-works.html`: how the inbox-retention rule is enforced (startup validation and a check in every archive run, and its limitation), why processed messages stay in the inbox with three options and a recommendation, and why Kafka was chosen over a REST call, Service Bus or a batch file.
 - `docs/how-it-works.html` section 14: a timed 15-minute walkthrough of the brief, bullet by bullet, with what to say and the class, method and line to open for each, plus a pre-call checklist.

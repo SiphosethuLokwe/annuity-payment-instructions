@@ -27,14 +27,14 @@ flowchart TD
     s3{"3. Instruction creator: message valid?<br/>Annuity eligible? No active instruction already?"}
     rej["Row moves from the inbox to RejectedInboxMessage + reason.<br/>Rejection event goes to the outbox"]
     s4["4. ONE transaction: instruction P-12345 = Pending,<br/>audit row, outbox event, inbox row Processed"]
-    s5["5. Submission worker locks the row,<br/>marks it Submitting, gets its own token"]
+    s5["5. Instruction submitter locks the row,<br/>marks it Submitting, gets its own token"]
     s6{"6. POST to Payment Service<br/>with Idempotency-Key P-12345. Result?"}
     ok["Succeeded"]
     fail["Failed: rejected, no retry"]
     retry{"Temporary error.<br/>Attempts left?"}
     wait["Back to Pending,<br/>wait longer each time"]
     unknown["7. TIMEOUT: Unknown.<br/>Do NOT resend"]
-    s8{"8. Reconciliation worker asks:<br/>GET /payments/P-12345"}
+    s8{"8. Instruction reconciler asks:<br/>GET /payments/P-12345"}
     resend["Never received: back to Pending,<br/>safe to resend with the same key"]
     manual["ManualReview + alert:<br/>a person decides"]
     s9["9. Outbox publisher sends every status change<br/>to the Kafka status topic. Consumers update"]
@@ -88,7 +88,7 @@ flowchart TD
 - *What:* in a single database transaction: the **payment instruction** with reference `P-12345` and status `Pending`; an **audit** row ("created from event 7c1e…"); an **outbox** event ("P-12345 is Pending"); and the **inbox** row marked `Processed`.
 - *Why:* all four are saved or none are, so the data can never half-exist. If the service crashes a second later, the instruction is safely stored and will be picked up.
 
-**5. The submission worker picks the instruction up.**
+**5. The instruction submitter picks the instruction up.**
 - *What:* a background worker looks for `Pending` instructions that are due. It **locks** the row so no other worker can take it, marks it `Submitting`, sets a short **lease** (a deadline), adds one to the attempt count, and gets its own token from Keycloak (scope `payments.submit`).
 - *Why the lock:* with several copies of the service running, two workers must never send the same instruction. *Why the lease:* if the service crashes mid-call, the expired lease shows later that this instruction's outcome is uncertain.
 
@@ -105,7 +105,7 @@ flowchart TD
 - *What:* this is the P-12345 case. The Payment Service may have paid the client and we just didn't hear back. The worker records `Unknown` and schedules a check.
 - *Why:* treating a timeout as a failure and resending could pay twice; giving up could mean never paying. `Unknown` is the honest state: **find out before acting**.
 
-**8. The reconciliation worker finds out what really happened.**
+**8. The instruction reconciler finds out what really happened.**
 - *What:* another worker takes `Unknown` instructions (and any `Submitting` ones whose lease ran out after a crash) and asks `GET /payments/P-12345`:
   - **"Paid"** → `Succeeded`. No second payment was ever sent.
   - **"Rejected"** → `Failed`.
@@ -159,8 +159,8 @@ Once an annuity is activated, the platform must set up a payment instruction for
 | 1 | Validate the request | Instruction creator, FluentValidation on the inbox payload | 4, 7.1 |
 | 2 | Confirm the annuity is eligible | Instruction creator → Annuity Eligibility port (stubbed) | 3, 7.1 |
 | 3 | Create a payment instruction | One SQL transaction: instruction + audit + outbox event + inbox row `Processed` | 5, 7.1 |
-| 4 | Submit it to the external Payment Service | Submission worker, our reference as the idempotency key | 7.2 |
-| 5 | Track the status | State machine on the instruction row; reconciliation worker resolves `Unknown` | 6, 7.2 |
+| 4 | Submit it to the external Payment Service | Instruction submitter, our reference as the idempotency key | 7.2 |
+| 5 | Track the status | State machine on the instruction row; instruction reconciler resolves `Unknown` | 6, 7.2 |
 | 6 | Process success or failure responses | Response table: succeeded, rejected, transient, timeout | 7.3 |
 | 7 | **Make the latest status available to other systems** | **Outbox publisher → compacted Kafka topic (push) + `GET` via the gateway (pull)** | **9** |
 | 8 | Keep enough for audit and investigation | Inbox keeps the original message; append-only audit table (who, when, from, to, why, trace id); archive tables; logs, metrics, traces | 5, 10, 12 |
@@ -203,8 +203,8 @@ flowchart LR
     subgraph svc["Payment Instruction Service (.NET 10)"]
         cons["Activation consumer"]
         creator["Instruction creator"]
-        submit["Submission worker"]
-        recon["Reconciliation worker"]
+        submit["Instruction submitter"]
+        recon["Instruction reconciler"]
         outboxw["Outbox publisher"]
         arch["Archive job (nightly)"]
         api["Status API<br/>GET /api/v1/payment-instructions"]
@@ -242,8 +242,8 @@ flowchart LR
 |---|---|---|
 | **Activation consumer** | Reads `annuities.activated.v1`, saves each message to the inbox, then stores the offset | Fast and simple; it only saves, so it almost never fails and never blocks the partition |
 | **Instruction creator** | Validates the inbox payload, checks eligibility, creates the instruction | Business rules in one place, retryable without re-reading Kafka |
-| **Submission worker** | Sends due instructions to the Payment Service, records the result | The slow, risky call runs in the background with a recorded state |
-| **Reconciliation worker** | Resolves `Unknown` instructions by asking the Payment Service | Turns "we don't know" into a known state, safely |
+| **Instruction submitter** | Sends due instructions to the Payment Service, records the result | The slow, risky call runs in the background with a recorded state |
+| **Instruction reconciler** | Resolves `Unknown` instructions by asking the Payment Service | Turns "we don't know" into a known state, safely |
 | **Outbox publisher** | Publishes status-change and rejection events to Kafka | Events are saved with the change, so none is lost or published for a change that rolled back |
 | **Archive job** | Moves finished inbox and outbox rows to archive tables, nightly | Keeps the working tables lean without losing history |
 | **Status API** | `GET` status and history for consumers and operations | Pull access, through the gateway |
@@ -427,7 +427,7 @@ There's no separate status-history table: the audit table already records every 
 | Index | Used by |
 |---|---|
 | `IX_InboxMessage_Due ON (NextAttemptAtUtc) WHERE StatusId = 1` | Instruction creator |
-| `IX_PaymentInstruction_Due ON (StatusId, NextAttemptAtUtc) WHERE StatusId IN (1, 2, 3)` | Submission and reconciliation workers |
+| `IX_PaymentInstruction_Due ON (StatusId, NextAttemptAtUtc) WHERE StatusId IN (1, 2, 3)` | Instruction submitter and reconciler workers |
 | `IX_OutboxMessage_Unpublished ON (Id) WHERE PublishedAtUtc IS NULL` | Outbox publisher |
 
 However large the tables grow, each worker searches only the rows that still need work.
@@ -459,7 +459,7 @@ stateDiagram-v2
     Failed --> [*]
 ```
 
-- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`). If the process crashes mid-call, the lease runs out and the reconciliation worker treats the row as `Unknown`. It never blindly resends it.
+- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`). If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
 - `Succeeded` and `Failed` are final. `ManualReview` waits for a person.
 
@@ -499,10 +499,10 @@ If the creator crashes before `COMMIT`, nothing was written, and the inbox row i
 ```mermaid
 sequenceDiagram
     autonumber
-    participant W as Submission worker
+    participant W as Instruction submitter
     participant D as SQL Server
     participant P as Payment Service
-    participant R as Reconciliation worker
+    participant R as Instruction reconciler
     participant O as Outbox publisher
     participant K as Kafka status topic
     W->>D: claim due Pending rows (UPDLOCK, READPAST)<br/>set Submitting + lease, attempts + 1
@@ -573,7 +573,7 @@ Don't publish directly. Write a row into the `OutboxMessage` table **in the same
 | When | Status change saved | Outbox row saved in the same transaction |
 |---|---|---|
 | Instruction creator makes the instruction | → `Pending` | "P-12345 is Pending" |
-| Submission worker claims it | `Pending` → `Submitting` | "P-12345 is Submitting" |
+| Instruction submitter claims it | `Pending` → `Submitting` | "P-12345 is Submitting" |
 | The call times out | `Submitting` → `Unknown` | "P-12345 is Unknown" |
 | Reconciliation finds it was paid | `Unknown` → `Succeeded` | "P-12345 is Succeeded" |
 | (Instead of an instruction) the activation is invalid | inbox → `RejectedInboxMessage` | "ANN-100245 rejected: reason" (rejections topic) |
@@ -600,7 +600,7 @@ No bank details, amounts or client personal data. Consumers that need more call 
 ```mermaid
 flowchart LR
     subgraph svc["Payment Instruction Service"]
-        change["Any status change<br/>(creator, submission or reconciliation worker)"]
+        change["Any status change<br/>(creator, submission or instruction reconciler)"]
         tx[("ONE SQL transaction:<br/>1. update PaymentInstruction.StatusId<br/>2. insert audit row<br/>3. insert OutboxMessage")]
         pub["Outbox publisher<br/>(every second, oldest first)"]
     end

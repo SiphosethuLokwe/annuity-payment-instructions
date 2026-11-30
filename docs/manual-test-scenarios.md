@@ -68,7 +68,7 @@ Mock: `scripts/mock-behaviour.sh process-then-timeout`. Key `ANN-600002`:
 ```json
 {"eventId":"83fc8a79-6dad-4ae9-b149-b749b6f940fb","eventType":"AnnuityActivated","schemaVersion":1,"occurredAt":"2026-11-26T10:00:00Z","annuityId":"ANN-600002","clientId":"C-78456","paymentAmount":18500.00,"paymentFrequency":"MONTHLY","paymentDay":25,"bankAccountId":"BA-4598"}
 ```
-Expect: the mock pays, then answers after our 5 s timeout → **Unknown** (`TIMEOUT`), **not** resent. About 10 s later the reconciliation worker asks for the status → **Succeeded**. Mock admin: `requestsReceived 1, executions 1`, paid exactly once.
+Expect: the mock pays, then answers after our 5 s timeout → **Unknown** (`TIMEOUT`), **not** resent. About 10 s later the instruction reconciler asks for the status → **Succeeded**. Mock admin: `requestsReceived 1, executions 1`, paid exactly once.
 
 ### C. Timed out and never received
 Mock: `scripts/mock-behaviour.sh slow`. Key `ANN-600003`:

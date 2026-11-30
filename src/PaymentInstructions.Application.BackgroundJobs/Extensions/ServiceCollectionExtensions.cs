@@ -15,8 +15,8 @@ public static class ServiceCollectionExtensions
         services.AddOptions<WorkerOptions>().Bind(configuration.GetSection(WorkerOptions.SectionName));
 
         services.AddHostedService<InstructionCreatorWorker>();
-        services.AddHostedService<SubmissionWorker>();
-        services.AddHostedService<ReconciliationWorker>();
+        services.AddHostedService<InstructionSubmitterWorker>();
+        services.AddHostedService<InstructionReconcilerWorker>();
         services.AddHostedService<OutboxPublisherWorker>();
         services.AddHostedService<StatusGaugeWorker>();
         services.AddHostedService<ArchiveWorker>();

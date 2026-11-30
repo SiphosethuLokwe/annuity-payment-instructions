@@ -14,9 +14,9 @@ public sealed class PaymentInstructionReadStoreTests(SqlServerFixture sql)
     {
         string connectionString = await sql.CreateDatabaseAsync();
         PaymentInstruction instruction = Builders.Instruction();
-        instruction.ClaimForSubmission(Builders.Now, TimeSpan.FromSeconds(30), "submission-worker");
-        instruction.MarkOutcomeUnknown("TIMEOUT", Builders.Now, Builders.Now, "submission-worker");
-        instruction.MarkSucceeded("PAY-889", Builders.Now, "reconciliation-worker");
+        instruction.ClaimForSubmission(Builders.Now, TimeSpan.FromSeconds(30), "instruction-submitter");
+        instruction.MarkOutcomeUnknown("TIMEOUT", Builders.Now, Builders.Now, "instruction-submitter");
+        instruction.MarkSucceeded("PAY-889", Builders.Now, "instruction-reconciler");
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         db.PaymentInstructions.Add(instruction);
         await db.SaveChangesAsync();
@@ -25,7 +25,7 @@ public sealed class PaymentInstructionReadStoreTests(SqlServerFixture sql)
 
         Assert.NotNull(history);
         Assert.Equal(["Pending", "Submitting", "Unknown", "Succeeded"], history.Select(h => h.ToStatus));
-        Assert.Equal("reconciliation-worker", history[^1].Actor);
+        Assert.Equal("instruction-reconciler", history[^1].Actor);
         Assert.Null(history[0].FromStatus);
     }
 
