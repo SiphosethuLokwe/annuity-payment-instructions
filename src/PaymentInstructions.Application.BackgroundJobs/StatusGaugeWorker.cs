@@ -12,9 +12,7 @@ namespace PaymentInstructions.Application.BackgroundJobs;
 internal sealed class StatusGaugeWorker(IServiceScopeFactory scopeFactory, IPaymentInstructionMetrics metrics, TimeProvider timeProvider, ILogger<StatusGaugeWorker> logger)
     : PollingWorker(scopeFactory, metrics, timeProvider, logger)
 {
-    private const string Name = "status-gauges";
-
-    protected override string WorkerName => Name;
+    protected override string WorkerName => WorkerNames.StatusGauges;
 
     protected override TimeSpan Interval(IServiceProvider services) =>
         services.GetRequiredService<IOptions<WorkerOptions>>().Value.StatusGaugeInterval;

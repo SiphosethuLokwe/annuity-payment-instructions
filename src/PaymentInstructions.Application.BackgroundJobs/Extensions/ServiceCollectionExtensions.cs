@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PaymentInstructions.Application.Models.Configuration;
+using PaymentInstructions.Domain.Observability.Metrics;
 
 namespace PaymentInstructions.Application.BackgroundJobs.Extensions;
 
@@ -12,7 +13,12 @@ public static class ServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddBackgroundJobs(this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddOptions<WorkerOptions>().Bind(configuration.GetSection(WorkerOptions.SectionName));
+        services.AddOptions<WorkerOptions>()
+            .Bind(configuration.GetSection(WorkerOptions.SectionName))
+            .Validate(
+                o => o.Only.All(name => WorkerNames.All.Contains(name, StringComparer.OrdinalIgnoreCase)),
+                $"Workers:Only may only name these workers: {string.Join(", ", WorkerNames.All)}.")
+            .ValidateOnStart();
 
         services.AddHostedService<InstructionCreatorWorker>();
         services.AddHostedService<InstructionSubmitterWorker>();

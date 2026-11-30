@@ -193,6 +193,10 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 
 <p>There is also a small seventh helper, the <b>status gauge</b>, which only counts instructions per status for the dashboards (Prometheus). It changes nothing.</p>
 
+<div class="card"><h3>Stepping through one job at a time</h3>
+<p>All the jobs start together, so breakpoints in a debugger jump between them. To follow <b>one</b> job, run the API with a <code>Debug: &lt;job&gt; only</code> profile in Visual Studio (activation consumer, instruction creator, instruction submitter, instruction reconciler, outbox publisher). Each profile sets <code>Workers__Only__0</code> to that job's name, so only that job starts; the others log "disabled by configuration". Empty <code>Workers:Only</code> (the default) runs everything. A misspelt name stops the service at startup instead of silently running nothing.</p>
+<p><b>A natural walk-through:</b> publish an activation &rarr; run <i>activation consumer only</i> (the inbox row appears, Received) &rarr; switch to <i>instruction creator only</i> (Pending instruction P-xxxxx, audit and outbox rows) &rarr; <i>instruction submitter only</i> (Submitting, then the outcome) &rarr; <i>outbox publisher only</i> (events on Kafka). Each job hands over through the database, which is why this works: the rows just wait for the next job. Stop the compose <code>payment-instructions</code> container first, or it will take the rows before you do. Where: <code>WorkerOptions.Only</code> and <code>IsSelected</code>; checked in <code>PollingWorker.ExecuteAsync</code> and <code>ActivationConsumerWorker.ExecuteAsync</code>.</p></div>
+
 <!-- ============================================================ -->
 <h2 id="statuses">4. The statuses</h2>
 <h3>Inbox message</h3>
