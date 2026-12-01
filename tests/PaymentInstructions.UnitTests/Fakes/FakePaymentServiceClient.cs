@@ -13,9 +13,13 @@ internal sealed class FakePaymentServiceClient : IPaymentServiceClient
 
     public List<string> StatusQueries { get; } = [];
 
+    /// <summary>Runs as each submission arrives, e.g. to let time pass or to look at the instruction's state.</summary>
+    public Action<PaymentSubmission>? OnSubmit { get; set; }
+
     public Task<SubmissionOutcome> SubmitAsync(PaymentSubmission submission, CancellationToken cancellationToken)
     {
         Submissions.Add(submission);
+        OnSubmit?.Invoke(submission);
         return Task.FromResult(SubmitOutcomes.Dequeue());
     }
 

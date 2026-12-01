@@ -12,6 +12,7 @@ using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
+using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
 namespace PaymentInstructions.Application.Service.Handlers;
 
@@ -19,6 +20,9 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// Claims due Pending instructions (one transaction, Submitting + lease), then sends each one with its
 /// reference as the Idempotency-Key and records the outcome. A timeout becomes Unknown: it is never
 /// resent here. If the process dies mid-call, the lease expires and reconciliation takes over.
+/// The batch is sent one by one, so the lease is renewed and saved just before each call: a slow service
+/// can't let a later instruction's lease run out while it waits its turn. If the reconciler has taken the
+/// instruction in the meantime, that save fails on RowVersion and the instruction is not sent.
 /// </summary>
 public sealed class SubmitDueInstructionsHandler(
     IPaymentInstructionRepository instructions,
@@ -49,6 +53,11 @@ public sealed class SubmitDueInstructionsHandler(
             activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
+                if (!await TryRenewLeaseAsync(instruction, cancellationToken))
+                {
+                    continue;
+                }
+
                 await SendToPaymentServiceAsync(instruction, cancellationToken);
                 submitted++;
             }
@@ -88,6 +97,23 @@ public sealed class SubmitDueInstructionsHandler(
             metrics.RecordWorkerFailure(Actor);
             logger.LogError(ex, "Could not claim instructions for submission");
             throw;
+        }
+    }
+
+    private async Task<bool> TryRenewLeaseAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    {
+        instruction.RenewLease(timeProvider.GetUtcNow().UtcDateTime, _options.SubmissionLease);
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (ConcurrencyConflictException ex)
+        {
+            unitOfWork.DiscardChanges();
+            metrics.RecordSubmission(MetricOutcomes.LeaseLost);
+            logger.LogWarning(ex, "Instruction {InstructionReference} was taken over by reconciliation before it was sent; not sending it", instruction.Reference);
+            return false;
         }
     }
 

@@ -289,6 +289,28 @@ public sealed class PaymentInstructionTests
     }
 
     [Fact]
+    public void RenewLease_Submitting_ExtendsTheLeaseFromNowWithoutAStatusChange()
+    {
+        PaymentInstruction instruction = NewInstruction();
+        instruction.ClaimForSubmission(Now, Lease, Actor);
+        int versionBefore = instruction.StatusVersion;
+
+        instruction.RenewLease(Now.AddSeconds(25), Lease);
+
+        Assert.Equal(Now.AddSeconds(25) + Lease, instruction.LeaseExpiresAtUtc);
+        Assert.Equal(versionBefore, instruction.StatusVersion);
+        Assert.Equal(PaymentInstructionStatus.Submitting, instruction.Status);
+    }
+
+    [Fact]
+    public void RenewLease_NotSubmitting_Throws()
+    {
+        PaymentInstruction instruction = NewInstruction();
+
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.RenewLease(Now, Lease));
+    }
+
+    [Fact]
     public void Transitions_FullTimeoutScenario_RecordsEveryChangeInOrderWithRisingVersions()
     {
         PaymentInstruction instruction = NewInstruction();

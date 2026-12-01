@@ -12,7 +12,10 @@ public sealed record ProcessingOptions
     /// <summary>How long a claimed row is kept away from other workers while it is processed.</summary>
     public TimeSpan ClaimDuration { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Submitting lease. Longer than the HTTP attempt timeout, so only a crash lets it expire.</summary>
+    /// <summary>
+    /// Submitting lease, renewed just before each call. Must be longer than the HTTP attempt timeout (plus token
+    /// fetch and the save after it), so only a crash lets it expire.
+    /// </summary>
     public TimeSpan SubmissionLease { get; init; } = TimeSpan.FromSeconds(30);
 
     [Range(1, 50)]

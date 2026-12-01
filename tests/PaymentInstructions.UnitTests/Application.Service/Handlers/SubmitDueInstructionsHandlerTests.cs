@@ -60,6 +60,43 @@ public sealed class SubmitDueInstructionsHandlerTests
     }
 
     [Fact]
+    public async Task SubmitDueAsync_SlowServiceAcrossABatch_EveryInstructionStillHoldsALiveLeaseWhenSent()
+    {
+        PaymentInstruction[] batch = [Pending("P-1", "ANN-1"), Pending("P-2", "ANN-2"), Pending("P-3", "ANN-3")];
+        List<TimeSpan> leaseLeftAtSend = [];
+        _paymentService.OnSubmit = submission =>
+        {
+            PaymentInstruction sending = batch.Single(i => i.Reference == submission.Reference);
+            leaseLeftAtSend.Add(sending.LeaseExpiresAtUtc!.Value - _time.GetUtcNow().UtcDateTime);
+            _time.Advance(TimeSpan.FromSeconds(20));
+        };
+        foreach (PaymentInstruction _ in batch)
+        {
+            _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Unknown, Code = "TIMEOUT" });
+        }
+
+        await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(3, leaseLeftAtSend.Count);
+        Assert.All(leaseLeftAtSend, left => Assert.Equal(TimeSpan.FromSeconds(30), left));
+    }
+
+    [Fact]
+    public async Task SubmitDueAsync_ReconcilerTookTheInstructionFirst_DoesNotSendItAndCarriesOn()
+    {
+        Pending("P-1", "ANN-1");
+        Pending("P-2", "ANN-2");
+        _unitOfWork.FailSaveNumber = 2;
+        _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, ExternalPaymentId = "PAY-2", Code = "OK" });
+
+        int submitted = await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(1, submitted);
+        Assert.Equal(["P-2"], _paymentService.Submissions.Select(s => s.Reference));
+        Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.LeaseLost}"));
+    }
+
+    [Fact]
     public async Task SubmitDueAsync_Rejected_MarksFailedWithoutRetry()
     {
         PaymentInstruction instruction = Pending();
@@ -138,10 +175,11 @@ public sealed class SubmitDueInstructionsHandlerTests
     {
         Pending();
         _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, ExternalPaymentId = "PAY-1", Code = "OK" });
-        _unitOfWork.FailSaveNumber = 2;
+        _unitOfWork.FailSaveNumber = 3; // 1 claim, 2 lease renewal, 3 outcome
 
         int submitted = await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
 
+        Assert.Single(_paymentService.Submissions);
         Assert.Equal(0, submitted);
         Assert.Equal(1, _unitOfWork.DiscardCount);
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Error}"));
@@ -159,9 +197,9 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.InstructionSubmitter}"));
     }
 
-    private PaymentInstruction Pending()
+    private PaymentInstruction Pending(string reference = "P-12345", string annuityId = "ANN-100245")
     {
-        PaymentInstruction instruction = TestData.Instruction();
+        PaymentInstruction instruction = TestData.Instruction(reference, annuityId);
         _instructions.Instructions.Add(instruction);
         return instruction;
     }

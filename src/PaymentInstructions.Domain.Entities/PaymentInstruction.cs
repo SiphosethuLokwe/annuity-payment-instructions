@@ -126,6 +126,19 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Submitting, $"Submission attempt {SubmissionAttempts}", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Restarts the lease just before the call, so it covers the call however long the batch took to reach this
+    /// instruction. Taking back a lease that has already expired is safe only because the save checks RowVersion:
+    /// if the reconciler has touched the row since it was claimed, the save fails and nothing is sent.
+    /// </summary>
+    public void RenewLease(DateTime nowUtc, TimeSpan lease)
+    {
+        EnsureStatus(PaymentInstructionStatus.Submitting, PaymentInstructionStatus.Submitting);
+
+        LeaseExpiresAtUtc = nowUtc + lease;
+        UpdatedAtUtc = nowUtc;
+    }
+
     public void MarkSucceeded(string externalPaymentId, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(externalPaymentId);

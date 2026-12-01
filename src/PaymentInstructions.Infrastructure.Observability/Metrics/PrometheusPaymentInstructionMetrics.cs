@@ -93,7 +93,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
             _inboxProcessed.WithLabels(outcome);
         }
 
-        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Rejected, MetricOutcomes.TransientFailure, MetricOutcomes.Unknown, MetricOutcomes.Error })
+        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Rejected, MetricOutcomes.TransientFailure, MetricOutcomes.Unknown, MetricOutcomes.LeaseLost, MetricOutcomes.Error })
         {
             _submissions.WithLabels(outcome);
         }
