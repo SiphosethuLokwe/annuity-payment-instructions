@@ -659,6 +659,26 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>Why not just retry the POST? The key makes it safe, doesn't it?</summary>
 <p>The key makes a resend <i>safe</i> if the provider honours it, but resending is still <i>guessing</i>. Asking first has three advantages: we learn the real outcome (and the external payment id); we don't rely on the provider's key retention window (keys often expire after 24 hours); and an Unknown status shows up in metrics and alerts instead of being hidden inside an HTTP retry. So: <b>check first</b>, resend only if the Payment Service says it never received it, and even then with the same key. Defence in depth.</p></details>
 
+<details><summary>Why send our own reference (P-12345) as the <code>Idempotency-Key</code>, and not the annuity id?</summary>
+<p><b>Say this:</b> "An idempotency key has to name <b>one attempt to do one thing</b>: the same on every retry of it, and different for anything new. The annuity id names the <i>annuity</i>, which lives for years and can need more than one payment instruction. So the key is the instruction's reference, which we create once and never reuse."</p>
+<p><b>Simple picture:</b> the annuity id is the person's account number; the reference is the order number. You don't use an account number to stop a double order, because the same customer will order again.</p>
+<p><b>What would go wrong with the annuity id as the key:</b></p>
+<ol>
+<li><b>A replacement would be blocked.</b> If the first instruction Failed (say, a closed bank account) and the client sends a corrected one, the new instruction carries the same annuity id. The Payment Service would say "I've seen this key" and return the <i>old failure</i>, or <code>IDEMPOTENCY_KEY_REUSED</code> because the body changed. The pensioner never gets paid.</li>
+<li><b>Different instructions would look like one.</b> Anything else for the same annuity later (a new bank account, a reinstated annuity, a one-off payment) would collide with the first one.</li>
+<li><b>Keys usually expire.</b> Providers keep idempotency keys for a limited time (Stripe: 24 hours). A key that's meant to be reused for years would silently stop protecting anything once it expired.</li>
+<li><b>It leaks a client identifier.</b> The key appears in logs and dashboards on the provider's side. A meaningless <code>P-12345</code> says nothing about the client.</li>
+</ol>
+<p><b>Why our own reference fits exactly:</b></p>
+<ul>
+<li><b>Same on every retry</b> of one instruction, including a resend after "never received" and an operator's Resend, so a request that lands twice is paid once.</li>
+<li><b>New for every new instruction</b>, from a SQL Server sequence, so a replacement goes through as a new payment.</li>
+<li><b>Ours, and known before the call.</b> It's saved with the instruction before we ever call, so after a timeout we can ask <code>GET /payments/P-12345</code>. If we waited for the provider's payment id, a timeout would leave us with nothing to ask about.</li>
+<li><b>The database guarantees it:</b> <code>UX_PaymentInstruction_Reference</code> makes it impossible for two instructions to share one.</li>
+</ul>
+<p><b>So what stops the same annuity being paid twice?</b> A different rule: <code>UX_PaymentInstruction_ActivePerAnnuity</code> allows only <b>one live instruction per annuity</b>. The annuity id enforces "one at a time"; the reference makes each one safe to retry. Two keys, two jobs.</p>
+<p><b>In one line:</b> "The annuity id says <i>who</i>; the reference says <i>which instruction</i>. Idempotency is about the instruction, so the reference is the key."</p></details>
+
 <details><summary>What if the Payment Service doesn't support idempotency keys or a status lookup?</summary>
 <p>That's assumption A1, and I'd confirm it with the provider first. Without it, an Unknown instruction is <b>never resent automatically</b>. It's held, and resolved against the provider's settlement or report file (a daily reconciliation job), and if that's still unclear it goes to ManualReview. You trade speed for safety, which is the right trade with money. The state machine already supports this; only the reconciliation source changes.</p></details>
 
