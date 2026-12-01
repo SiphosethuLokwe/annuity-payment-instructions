@@ -40,6 +40,21 @@ public sealed class ReconcileInstructionsHandlerTests
     }
 
     [Fact]
+    public async Task ReconcileDueAsync_PaidWithoutAPaymentId_StaysUnknownAndIsCheckedAgain()
+    {
+        PaymentInstruction instruction = Unknown();
+        _paymentService.StatusOutcomes.Enqueue(new StatusLookup { Kind = StatusLookupKind.Succeeded, Code = "OK" });
+
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.Unknown, instruction.Status);
+        Assert.Null(instruction.ExternalPaymentId);
+        Assert.Equal(PaymentInstruction.MissingPaymentIdErrorCode, instruction.LastErrorCode);
+        Assert.Equal(1, instruction.ReconciliationAttempts);
+        Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.Inconclusive}"));
+    }
+
+    [Fact]
     public async Task ReconcileDueAsync_PaymentServiceSaysFailed_MarksFailed()
     {
         PaymentInstruction instruction = Unknown();

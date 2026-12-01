@@ -96,9 +96,15 @@ public sealed class SubmitDueInstructionsHandler(
 
         switch (outcome.Kind)
         {
-            case SubmissionOutcomeKind.Accepted:
-                instruction.MarkSucceeded(outcome.ExternalPaymentId ?? outcome.Code, nowUtc, Actor);
+            case SubmissionOutcomeKind.Accepted when !string.IsNullOrWhiteSpace(outcome.ExternalPaymentId):
+                instruction.MarkSucceeded(outcome.ExternalPaymentId, nowUtc, Actor);
                 metrics.RecordSubmission(MetricOutcomes.Succeeded);
+                break;
+            case SubmissionOutcomeKind.Accepted:
+                // A success we cannot tie to a provider payment id cannot be verified later, so it is checked, not trusted.
+                logger.LogWarning("Payment Service accepted {InstructionReference} without a payment id; checking its status instead", instruction.Reference);
+                instruction.MarkOutcomeUnknown(PaymentInstruction.MissingPaymentIdErrorCode, nowUtc, nowUtc + backoff.DelayFor(instruction.ReconciliationAttempts + 1), Actor);
+                metrics.RecordSubmission(MetricOutcomes.Unknown);
                 break;
             case SubmissionOutcomeKind.Rejected:
                 instruction.MarkFailed(outcome.Code, nowUtc, Actor);

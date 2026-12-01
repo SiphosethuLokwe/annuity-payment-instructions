@@ -15,6 +15,7 @@ public sealed class PaymentInstruction
     public const int MinPaymentDay = 1;
     public const int MaxPaymentDay = 28;
     public const string LeaseExpiredErrorCode = "LEASE_EXPIRED";
+    public const string MissingPaymentIdErrorCode = "MISSING_PAYMENT_ID";
 
     private readonly List<StatusTransition> _recordedTransitions = [];
 

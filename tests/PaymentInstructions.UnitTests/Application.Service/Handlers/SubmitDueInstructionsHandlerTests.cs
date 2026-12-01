@@ -46,6 +46,20 @@ public sealed class SubmitDueInstructionsHandlerTests
     }
 
     [Fact]
+    public async Task SubmitDueAsync_AcceptedWithoutAPaymentId_MarksUnknownInsteadOfSucceeded()
+    {
+        PaymentInstruction instruction = Pending();
+        _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, Code = "OK" });
+
+        await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.Unknown, instruction.Status);
+        Assert.Null(instruction.ExternalPaymentId);
+        Assert.Equal(PaymentInstruction.MissingPaymentIdErrorCode, instruction.LastErrorCode);
+        Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Unknown}"));
+    }
+
+    [Fact]
     public async Task SubmitDueAsync_Rejected_MarksFailedWithoutRetry()
     {
         PaymentInstruction instruction = Pending();
