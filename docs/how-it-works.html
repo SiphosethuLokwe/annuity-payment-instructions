@@ -357,6 +357,42 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 </div>
 
 <div class="card">
+<h3 id="why-lease">Why a lease, and who else uses one</h3>
+<p><b>The problem a lease solves:</b> a worker takes a job that runs <i>outside</i> the database (an HTTP call of up to 5 s), and may die halfway. Somebody must be able to tell "still working" from "dead" without asking the worker, because a dead worker can't answer. A lease is a promise with an expiry date: <i>"this is mine until 10:00:30"</i>. Before then, nobody touches it. After it, the worker is presumed gone and someone else may take over. Nothing has to be told that the worker died: time does it.</p>
+
+<p><b>The options we had, and why the lease won:</b></p>
+<div class="table-wrap"><table>
+<tr><th>Option</th><th>What goes wrong</th></tr>
+<tr><td>Hold the database lock (open transaction) during the HTTP call</td><td>A connection and a transaction stay open for seconds per payment, blocking other work. Worse: if the worker crashes, the transaction rolls back and the row is <b>Pending again</b>, so it is <b>resent blindly</b>, which is the P-12345 problem.</td></tr>
+<tr><td>Just mark it <code>Submitting</code>, no expiry</td><td>A crash leaves it Submitting <b>forever</b>: a lost payment that nobody notices until the pensioner phones.</td></tr>
+<tr><td>Mark it <code>Submitting</code>; on startup, reset all Submitting rows</td><td>Which rows were "mine"? With several copies of the service running, one copy's restart would reset rows another copy is working on.</td></tr>
+<tr><td>A separate lock service (ZooKeeper, etcd, Redis)</td><td>It works, but it's another system to run and secure, and the lock would live apart from the row it protects, so they could disagree.</td></tr>
+<tr><td class="ok"><b>A lease on the row</b> (what we chose)</td><td>No connection held during the call. Crash-safe: the expiry is written down, so it survives the worker. Works with any number of copies. No extra infrastructure. And it's visible: <code>SELECT ... WHERE LeaseExpiresAtUtc &lt; now</code> shows every stuck instruction.</td></tr>
+</table></div>
+
+<p><b>Who else relies on this pattern.</b> Leases are the standard answer to "who owns this, and what if they die?" in distributed systems. The idea comes from Gray and Cheriton's paper <i>Leases</i> (SOSP, 1989).</p>
+<div class="table-wrap"><table>
+<tr><th>Where</th><th>What the lease is on</th><th>How it maps to ours</th></tr>
+<tr><td><b>Kubernetes</b>: leader election</td><td><code>kube-scheduler</code> and <code>kube-controller-manager</code> run several copies, but only one may act. They compete for a <code>Lease</code> object (API group <code>coordination.k8s.io</code>). The holder renews it every few seconds (defaults: 15 s lease, renew within 10 s); if it stops, another copy takes over.</td><td>Same shape: an expiry time, renewed while working, taken over when it runs out. Our "leader" is per instruction, not per cluster.</td></tr>
+<tr><td><b>Kubernetes</b>: node heartbeats</td><td>Each kubelet renews a <code>Lease</code> in the <code>kube-node-lease</code> namespace. A node whose lease isn't renewed is marked not ready and its pods are moved.</td><td>"Not heard from in time, so presumed gone." Our reconciler plays the node controller.</td></tr>
+<tr><td><b>AWS SQS</b>: visibility timeout</td><td>A received message is hidden from other consumers for the visibility timeout (default <b>30 s</b>). If it isn't deleted in time, it reappears for someone else. <code>ChangeMessageVisibility</code> extends it while work continues.</td><td>The closest match: our 30 s lease, and our <b>renewal before each call</b> is the same idea as extending visibility. The difference: SQS hands the message straight to the next consumer; we <b>check with the Payment Service first</b>, because a payment may have gone through.</td></tr>
+<tr><td><b>AWS Kinesis Client Library</b></td><td>Each shard of a stream is owned by one worker through a lease row in a DynamoDB table. Workers renew their leases; another worker takes over a shard whose lease expired.</td><td>A lease stored as a <b>database row</b>, exactly like ours, rather than in a lock service.</td></tr>
+<tr><td><b>Amazon DynamoDB Lock Client</b></td><td>A lock is a DynamoDB item with a lease duration and a heartbeat that renews it.</td><td>Same: lock + expiry + renewal, kept in the database.</td></tr>
+<tr><td><b>Azure Service Bus</b> (peek-lock) and <b>Azure Blob Storage</b> leases</td><td>A received message is locked for a lock duration and can be renewed; if the lock expires, it is delivered again. Blob leases are Microsoft's documented way to do leader election (the <i>Leader Election</i> cloud pattern).</td><td>Same pattern on Azure, if the platform is Azure.</td></tr>
+<tr><td><b>Google Chubby</b> (2006 paper)</td><td>The lock service behind Bigtable and GFS master election. Client sessions and master ownership are leases kept alive by keep-alive messages.</td><td>Where the modern lease-based locks come from.</td></tr>
+<tr><td><b>etcd</b> and <b>ZooKeeper</b></td><td>etcd keys can carry a lease with a TTL, kept alive by the client. ZooKeeper's ephemeral nodes vanish when the client's session times out (Kafka used this to elect its controller before KRaft).</td><td>The "separate lock service" option we didn't need.</td></tr>
+</table></div>
+
+<p><b>The known weakness of every lease, and how we cover it.</b> A lease relies on clocks and on the worker noticing in time. A worker can pause (a long garbage collection, a frozen VM) past its expiry, wake up, and still believe it owns the row. Martin Kleppmann's answer (<i>Designing Data-Intensive Applications</i>, and his 2016 post on distributed locking) is a <b>fencing token</b>: a number that changes on each takeover, checked by whatever the worker writes to. We have two:</p>
+<ol>
+<li><b>The row version.</b> Before each call, the worker renews and saves the lease. If the reconciler took the row while the worker was paused, the row version changed and the save fails, so <b>the worker doesn't send</b> (<code>lease_lost</code>). The row version is our fencing token.</li>
+<li><b>The idempotency key.</b> If the worker had already sent before pausing, the Payment Service sees the same reference again and won't pay twice.</li>
+</ol>
+<p><b>Clocks:</b> each copy of the service uses its own clock to set and check leases. Servers kept in sync by NTP differ by milliseconds, far less than 30 s, and if one ever drifted badly, the row version would still stop a double send.</p>
+<p><b>In one line for the interview:</b> "The worker can't hold a database lock across an HTTP call, so it writes a 30-second lease and renews it before each call, the same pattern as SQS visibility timeouts and Kubernetes leader election. If the lease runs out we don't resend; we ask the Payment Service first. The row version acts as the fencing token, so a worker that paused past its lease can't send."</p>
+</div>
+
+<div class="card">
 <h3>3. The row version: "only save if nobody changed it since I read it"</h3>
 <p>Every instruction has a <code>RowVersion</code> that SQL Server changes on every update. When a worker saves, it says "update this row, but only if the version is still the one I read". If a slow worker comes back after reconciliation already moved the row on, its save is <b>refused</b>, so it can't overwrite the newer, correct status. This is <b>optimistic</b> concurrency: no lock is held while thinking, and a clash is caught at the moment of saving.</p>
 </div>
@@ -438,7 +474,8 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <b>Why:</b> the database lock ends at the claim's commit, <i>before</i> the slow HTTP call. The lease covers the call: if no outcome is recorded in time, the worker is presumed dead and reconciliation <b>asks first</b>.<br>
 <b>Renewed before each call:</b> the claim takes up to 20 rows, but they are sent one by one, so <code>SubmitDueInstructionsHandler.TryRenewLeaseAsync</code> renews the lease and saves it just before each call (<code>PaymentInstruction.RenewLease</code>). The save checks the row version, so if the reconciler took the row meanwhile, nothing is sent.<br>
 <b>Where:</b> <code>PaymentInstruction.ClaimForSubmission</code>, <code>RenewLease</code>, <code>IsLeaseExpired</code>, <code>MarkLeaseExpired</code>; the SQL check <code>[StatusId] = 2 AND [LeaseExpiresAtUtc] &lt; @nowUtc</code> in <code>LockDueForReconciliation</code>; set by <code>ProcessingOptions.SubmissionLease</code>.<br>
-<b>Not chosen:</b> holding the database lock during the HTTP call. That keeps a connection and a transaction open for seconds, and a crash rolls the row back to Pending, so it would be <b>resent blindly</b>. Also not chosen for the batch problem: one long lease of 20 &times; 5 s (it would make a real crash wait minutes to be noticed), or claiming one row at a time (20 times the claim queries).</p></div>
+<b>Not chosen:</b> holding the database lock during the HTTP call. That keeps a connection and a transaction open for seconds, and a crash rolls the row back to Pending, so it would be <b>resent blindly</b>. Also not chosen for the batch problem: one long lease of 20 &times; 5 s (it would make a real crash wait minutes to be noticed), or claiming one row at a time (20 times the claim queries).<br>
+<b>Same pattern elsewhere:</b> Kubernetes leader election and node heartbeats, AWS SQS visibility timeouts, Kinesis shard leases, Azure Service Bus peek-lock. See <a href="#why-lease">why a lease, and who else uses one</a> in section 8.</p></div>
 
 <div class="card"><h3>Single publisher (application lock)</h3>
 <p><b>What:</b> the outbox publisher runs each batch inside a transaction that holds the SQL Server lock <code>PaymentInstructions.OutboxPublisher</code> (<code>sp_getapplock</code>, <code>@LockOwner = 'Transaction'</code>, <code>@LockTimeout = 0</code>).<br>
