@@ -814,6 +814,40 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>Why archive instead of delete?</summary>
 <p>Audit and investigation: the original message and the event history must stay available under the retention policy. Moving to the <code>archive</code> schema keeps the working tables small and fast while keeping every row. Each batch is one <code>DELETE … OUTPUT … INTO</code> statement, so a row is moved exactly once.</p></details>
 
+<details><summary>What is <code>NextAttemptAtUtc</code> for?</summary>
+<p><b>Say this:</b> "It's the time the row is next allowed to be worked on. Every job just asks the database: what's due now? So a retry is a date written on the row, not a timer in memory."</p>
+<p><b>Simple picture:</b> it's a "don't touch me before 10:04" note stuck on each row.</p>
+<p><b>Who sets it, and to what:</b></p>
+<ul>
+<li><b>New row:</b> now, so it's picked up straight away.</li>
+<li><b>Temporary failure</b> (503, annuity system down): now + a growing wait (10 s, 20 s, 40 s… up to 15 min, with a bit of randomness).</li>
+<li><b>Unknown outcome:</b> the time of the next status check.</li>
+<li><b>"Never received" or an operator's Resend:</b> now, send again straight away.</li>
+<li><b>A job claims a batch:</b> now + 30 s, so other copies leave it alone while this one works. If the worker crashes, the row becomes due again after 30 s.</li>
+</ul>
+<p><b>Why not just wait in code (<code>Task.Delay</code>)?</b> Four short reasons:</p>
+<ol>
+<li><b>It survives a restart.</b> A deploy in the middle of a 2-minute wait doesn't lose the retry.</li>
+<li><b>Any copy can do the retry</b>, not just the one that saw the failure.</li>
+<li><b>Nobody is blocked waiting.</b> The worker gets on with other rows.</li>
+<li><b>You can see it.</b> In SSMS: "Pending, next attempt 10:04:20, 3 attempts, last error HTTP_503".</li>
+</ol>
+<p><b>If they push:</b> "One column covers retry, recheck and claim, so each job needs only one small index to find its work."</p></details>
+
+<details><summary>What type of index is <code>IX_InboxMessage_Due</code>, and why?</summary>
+<p><b>Say this:</b> "A non-clustered, filtered index on <code>NextAttemptAtUtc</code>, filtered to <code>StatusId = 1</code>, the messages still waiting. It holds only the work that's left, sorted by when it's due, so the job finds its next batch with a quick seek."</p>
+<pre>CREATE NONCLUSTERED INDEX [IX_InboxMessage_Due]
+    ON [dbo].[InboxMessage] ([NextAttemptAtUtc])
+    WHERE [StatusId] = 1;   -- Received only</pre>
+<ul>
+<li><b>Non-clustered:</b> a separate sorted list pointing to the rows. The table itself is stored by <code>Id</code>.</li>
+<li><b>Filtered:</b> only Received rows are in it. Processed rows, which are almost all of them because we keep them 30 days to catch duplicates, are left out. So the index is the size of the backlog, not the table.</li>
+<li><b>Non-unique:</b> many messages can be due at the same second.</li>
+<li><b>Sorted by due time:</b> the query <code>WHERE StatusId = 1 AND NextAttemptAtUtc &lt;= now ORDER BY NextAttemptAtUtc</code> reads from the top and stops at "now".</li>
+</ul>
+<p><b>The detail that shows you know SQL Server:</b> the query writes <code>StatusId = 1</code> as a fixed value, not a parameter. SQL Server only uses a filtered index if it can see, when it compiles the query, that the query falls inside the filter.</p>
+<p><b>Simple picture:</b> instead of searching the whole filing cabinet every second, the job looks at a small "to do" tray sorted by time.</p></details>
+
 <h3>Security and observability</h3>
 <details><summary>How is the service secured, end to end?</summary>
 <p>HTTP: callers get a Keycloak client-credentials token; the gateway checks issuer, audience, expiry and scope and rate-limits; the service checks the token again. Outgoing: our own token to the Payment Service, cached and refreshed early. Kafka: one SASL user per application, with ACLs (only the activation system may publish activations). SQL: the app login can read and write data but not change the schema. Secrets: Vault, one token and policy per application; nothing in config or images.</p></details>
