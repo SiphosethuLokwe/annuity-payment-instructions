@@ -36,7 +36,7 @@ Every image comes from MCR, Quay, GHCR or AWS ECR Public, so no Docker Hub login
 
 The service itself is not published to the host. HTTP goes through the gateway, and work arrives through Kafka.
 
-In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `vw_InboxMessage` and `vw_RejectedInboxMessage`. They show status names instead of numbers. A rejected activation leaves the inbox straight away and is kept, with its payload and reason, in `RejectedInboxMessage`.
+In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `vw_PaymentInstructionStatusCheck`, `vw_InboxMessage` and `vw_RejectedInboxMessage`. They show status names instead of numbers. A rejected activation leaves the inbox straight away and is kept, with its payload and reason, in `RejectedInboxMessage`.
 
 ## Debugging in Visual Studio
 

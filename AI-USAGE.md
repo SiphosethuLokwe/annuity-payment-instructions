@@ -33,7 +33,7 @@ These came from me, often as corrections to the AI's first proposal:
 
 ## How it was checked
 
-- **338 automated tests** (219 unit, 49 integration, 46 mock Payment Service, 24 gateway), including integration tests against a real SQL Server container and end-to-end tests with the real mock Payment Service. At the first full build, domain line coverage was 98.5% and Application 85.7%.
+- **357 automated tests** (235 unit, 52 integration, 46 mock Payment Service, 24 gateway), including integration tests against a real SQL Server container and end-to-end tests with the real mock Payment Service. At the first full build, domain line coverage was 98.5% and Application 85.7%.
 - **Alert rules have their own tests** (`promtool test rules`).
 - **The full stack was run with `docker compose up`.** Each scenario was checked live: the normal flow, the P-12345 timeout (the mock shows exactly one executed payment), a duplicate event, a malformed message, a suspended annuity, a call with no token (401), and a Kafka ACL denial.
 - Problems found while running it were fixed and are visible in the history. For example: SqlClient doesn't support invariant globalization; T-SQL uses `GRANT ... ON OBJECT::` for a sequence; a `/bin/sh` health check can't use `/dev/tcp`; the Kafka data volume needed a path the `kafka` user can write to.

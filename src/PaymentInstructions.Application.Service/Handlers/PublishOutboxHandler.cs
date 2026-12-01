@@ -5,16 +5,21 @@ using PaymentInstructions.Domain.Interfaces;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.Domain.Repository;
+using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
 
 /// <summary>
 /// Publishes unsent outbox rows oldest first and marks each one once Kafka confirms. On the first failure it
-/// stops, so later events never overtake an earlier one. Delivery is at least once; consumers de-duplicate.
+/// stops, so later events never overtake an earlier one. Only one replica publishes at a time: the batch runs
+/// in a transaction that holds the publisher lock, and a replica that cannot take it skips the tick. Delivery
+/// is at least once (a crash after Kafka confirms but before the commit resends the batch); consumers
+/// de-duplicate on eventId and order by statusVersion.
 /// </summary>
 public sealed class PublishOutboxHandler(
     IOutboxStore store,
     IEventPublisher publisher,
+    IPaymentInstructionsUnitOfWork unitOfWork,
     IOptions<ProcessingOptions> options,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
@@ -24,6 +29,23 @@ public sealed class PublishOutboxHandler(
 
     public async Task<int> PublishUnsentEventsAsync(CancellationToken cancellationToken)
     {
+        int published = await unitOfWork.ExecuteInTransactionAsync(PublishWhileHoldingTheLockAsync, cancellationToken);
+
+        DateTime? oldest = await store.GetOldestUnpublishedCreatedAtAsync(cancellationToken);
+        double ageSeconds = oldest is { } createdAt ? Math.Max(0, (timeProvider.GetUtcNow().UtcDateTime - createdAt).TotalSeconds) : 0;
+        metrics.SetOutboxOldestUnpublishedAge(ageSeconds);
+
+        return published;
+    }
+
+    private async Task<int> PublishWhileHoldingTheLockAsync(CancellationToken cancellationToken)
+    {
+        if (!await store.TryTakePublisherLockAsync(cancellationToken))
+        {
+            logger.LogDebug("Another replica holds the outbox publisher lock; skipping this run");
+            return 0;
+        }
+
         IReadOnlyList<OutboxEnvelope> pending = await store.ReadUnpublishedAsync(options.Value.BatchSize, cancellationToken);
 
         int published = 0;
@@ -47,10 +69,6 @@ public sealed class PublishOutboxHandler(
             published++;
             logger.LogDebug("Published outbox message {OutboxMessageId} ({EventType}) to {Topic}", envelope.Id, envelope.EventType, envelope.Topic);
         }
-
-        DateTime? oldest = await store.GetOldestUnpublishedCreatedAtAsync(cancellationToken);
-        double ageSeconds = oldest is { } createdAt ? Math.Max(0, (timeProvider.GetUtcNow().UtcDateTime - createdAt).TotalSeconds) : 0;
-        metrics.SetOutboxOldestUnpublishedAge(ageSeconds);
 
         return published;
     }

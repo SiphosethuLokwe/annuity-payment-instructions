@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Infrastructure.Persistence.Context;
@@ -28,6 +29,32 @@ public sealed class OutboxStoreTests(SqlServerFixture sql)
         Assert.Equal(2, all.Count);
         Assert.True(all[0].Id < all[1].Id);
         Assert.Equal([all[1].Id], remaining.Select(e => e.Id));
+    }
+
+    [Fact]
+    public async Task TryTakePublisherLockAsync_AnotherTransactionHoldsIt_IsRefusedUntilThatOneCommits()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        await using PaymentInstructionsDbContext first = SqlServerFixture.CreateContext(connectionString);
+        await using PaymentInstructionsDbContext second = SqlServerFixture.CreateContext(connectionString);
+        OutboxStore firstStore = new(first);
+        OutboxStore secondStore = new(second);
+
+        await using IDbContextTransaction firstTransaction = await first.Database.BeginTransactionAsync();
+        bool firstTook = await firstStore.TryTakePublisherLockAsync(CancellationToken.None);
+        bool secondTookWhileHeld;
+        await using (IDbContextTransaction secondTransaction = await second.Database.BeginTransactionAsync())
+        {
+            secondTookWhileHeld = await secondStore.TryTakePublisherLockAsync(CancellationToken.None);
+        }
+
+        await firstTransaction.CommitAsync();
+        await using IDbContextTransaction retry = await second.Database.BeginTransactionAsync();
+        bool secondTookAfterCommit = await secondStore.TryTakePublisherLockAsync(CancellationToken.None);
+
+        Assert.True(firstTook);
+        Assert.False(secondTookWhileHeld);
+        Assert.True(secondTookAfterCommit);
     }
 
     [Fact]

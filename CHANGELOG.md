@@ -4,7 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Every inconclusive status check is recorded in the new append-only `PaymentInstructionStatusCheck` table (attempt, outcome code, actor, trace id), with the view `vw_PaymentInstructionStatusCheck`. These checks change no status, so they used to leave no trace in the database.
+- Trace context now runs end to end. The activation's W3C `traceparent` Kafka header is kept on the inbox row and the instruction (new `TraceParent` columns, archive tables included); creation, submission and reconciliation each run in a span parented on it, so all audit rows of one instruction share one trace id. Outbox rows store the `traceparent` of their change and the publisher sends it as a header. Migration `AddStatusChecksAndTraceContext`.
+
 ### Changed
+- The outbox publisher runs in a transaction that holds the SQL Server application lock `PaymentInstructions.OutboxPublisher`, so only one replica publishes at a time and events for one instruction cannot overtake each other. A replica that cannot take the lock skips the run.
 - Renamed the submission and reconciliation workers to `InstructionSubmitterWorker` and `InstructionReconcilerWorker`, so every worker is named after what it does (instruction creator, submitter, reconciler). The worker names, which are also the audit actor and the `worker` metrics label, are now `instruction-submitter` and `instruction-reconciler`; audit rows written earlier keep the old names.
 - The inbox no longer carries rejection state: `InboxMessage.Reject` returns the `RejectedInboxMessage` to move, the `Rejected` inbox status (3) and the `RejectionReasonCode` / `RejectionDetail` columns are removed from `InboxMessage`, `archive.InboxMessage` and `vw_InboxMessage`, and the rejection event is written from the new `RejectedInboxMessage` row. The inbox has three states: Received, Processed, Failed. The migration moves rejected rows already archived to `archive.RejectedInboxMessage`.
 - Script SQL now stops with a non-zero exit code when a statement fails (`sqlcmd -b`), instead of printing the error and carrying on.
@@ -15,6 +20,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.
 
 ### Fixed
+- A success from the Payment Service without a payment id is no longer recorded as `Succeeded` with the outcome code (`OK`) as its payment id. On submission it becomes `Unknown`; on reconciliation it counts as an inconclusive check (`MISSING_PAYMENT_ID`).
 - The design no longer claims Grafana is in the observability profile (it never was), the inbox lifecycle and alerting text no longer mention a `Rejected` inbox status, and the `InboxMessagesRejectedOrFailed` alert points to `vw_RejectedInboxMessage` for rejections.
 - The OAuth token provider asks `IHttpClientFactory` for a client on every token request instead of keeping one client for the life of the process, so the factory can rotate its connection handlers and a moved identity provider (new IP behind the same DNS name) is picked up.
 

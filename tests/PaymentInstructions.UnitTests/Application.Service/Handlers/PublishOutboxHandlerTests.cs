@@ -15,6 +15,36 @@ public sealed class PublishOutboxHandlerTests
     private readonly Mock<IEventPublisher> _publisher = new();
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
+    private readonly FakeUnitOfWork _unitOfWork = new(new FakePaymentInstructionRepository(), new FakeInboxRepository());
+
+    public PublishOutboxHandlerTests()
+    {
+        _store.Setup(s => s.TryTakePublisherLockAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+    }
+
+    [Fact]
+    public async Task PublishPendingAsync_AnotherReplicaIsPublishing_PublishesNothingSoOrderIsKept()
+    {
+        _store.Setup(s => s.TryTakePublisherLockAsync(It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        _store.Setup(s => s.ReadUnpublishedAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([Envelope(1)]);
+
+        int count = await Handler().PublishUnsentEventsAsync(CancellationToken.None);
+
+        Assert.Equal(0, count);
+        _store.Verify(s => s.ReadUnpublishedAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        _publisher.Verify(p => p.PublishAsync(It.IsAny<OutboxEnvelope>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task PublishPendingAsync_LockTaken_PublishesInsideOneTransactionThatHoldsIt()
+    {
+        _store.Setup(s => s.ReadUnpublishedAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([Envelope(1)]);
+
+        await Handler().PublishUnsentEventsAsync(CancellationToken.None);
+
+        Assert.Equal(1, _unitOfWork.TransactionCount);
+        _store.Verify(s => s.TryTakePublisherLockAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
 
     [Fact]
     public async Task PublishPendingAsync_UnsentRows_PublishesOldestFirstAndMarksEachPublished()
@@ -75,7 +105,7 @@ public sealed class PublishOutboxHandlerTests
     }
 
     private PublishOutboxHandler Handler() =>
-        new(_store.Object, _publisher.Object, TestData.Processing(), _time, _metrics, NullLogger<PublishOutboxHandler>.Instance);
+        new(_store.Object, _publisher.Object, _unitOfWork, TestData.Processing(), _time, _metrics, NullLogger<PublishOutboxHandler>.Instance);
 
     private static OutboxEnvelope Envelope(long id) => new()
     {
