@@ -1,3 +1,5 @@
+using FluentValidation;
+using FluentValidation.Results;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using MockPaymentService.Behaviour;
@@ -25,62 +27,55 @@ internal static class PaymentEndpoints
     }
 
     /// <summary>
-    /// <c>POST /payments</c>. Checks the <c>Idempotency-Key</c> header (400 if missing or over 128 characters)
-    /// and the body (400 with the field errors), then hands over to <see cref="PaymentSubmissionService"/> and
-    /// turns its outcome into an HTTP response.
+    /// <c>POST /payments</c>, in three steps: check the request (400), let <see cref="PaymentSubmissionService"/>
+    /// decide what happens, then turn that outcome into the HTTP answer.
     /// </summary>
     private static async Task<Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem>> SubmitAsync(
         [FromHeader(Name = HeaderNames.IdempotencyKey)] string? idempotencyKey,
         SubmitPaymentRequest request,
+        IValidator<SubmitPaymentRequest> validator,
         PaymentSubmissionService submissions,
         HttpContext httpContext,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
         ILogger logger = loggerFactory.CreateLogger(LogCategory);
-        if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > SubmitPaymentRequestValidator.MaxIdempotencyKeyLength)
+
+        // 1. Check the request. Without a usable key a retry could never be recognised, so it is refused.
+        if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > HeaderNames.IdempotencyKeyMaxLength)
         {
             logger.LogInformation("Rejected payment submission: missing or oversized {Header} header", HeaderNames.IdempotencyKey);
             return TypedResults.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
-                title: $"The {HeaderNames.IdempotencyKey} header is required (1-{SubmitPaymentRequestValidator.MaxIdempotencyKeyLength} characters).");
+                title: $"The {HeaderNames.IdempotencyKey} header is required (1-{HeaderNames.IdempotencyKeyMaxLength} characters).");
         }
 
-        IReadOnlyDictionary<string, string[]> errors = SubmitPaymentRequestValidator.Validate(request);
-        if (errors.Count > 0)
+        ValidationResult validation = await validator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
         {
             logger.LogInformation("Rejected payment submission {IdempotencyKey}: invalid body", idempotencyKey);
-            return TypedResults.ValidationProblem(errors);
+            return TypedResults.ValidationProblem(validation.ToErrorDictionary());
         }
 
+        // 2. Decide what happens (pay, replay, refuse, or simulate a failure).
         SubmissionOutcome outcome = await submissions.SubmitAsync(idempotencyKey, request, cancellationToken);
-        return ToHttpResult(outcome, request, httpContext);
-    }
 
-    /// <summary>
-    /// Outcome to HTTP: Unavailable is 503; KeyReused is 422 with <c>IDEMPOTENCY_KEY_REUSED</c>; Replayed is the
-    /// stored result plus <c>Idempotent-Replayed: true</c>; Completed is the new result.
-    /// </summary>
-    private static Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem> ToHttpResult(
-        SubmissionOutcome outcome,
-        SubmitPaymentRequest request,
-        HttpContext httpContext)
-    {
-        switch (outcome.Kind)
+        // 3. Outcome to HTTP. This is the only place that knows the status codes.
+        switch (outcome)
         {
-            case SubmissionKind.Unavailable:
+            case SubmissionOutcome.Completed completed:
+                return FromResult(completed.Result);
+            case SubmissionOutcome.Replayed replayed:
+                httpContext.Response.Headers[HeaderNames.IdempotentReplayed] = HeaderNames.IdempotentReplayedValue;
+                return FromResult(replayed.Result);
+            case SubmissionOutcome.KeyReused:
+                return TypedResults.UnprocessableEntity(SubmitPaymentResponse.KeyReused(request.Reference));
+            case SubmissionOutcome.Unavailable:
                 return TypedResults.Problem(
                     statusCode: StatusCodes.Status503ServiceUnavailable,
                     title: "The payment service is temporarily unavailable.");
-            case SubmissionKind.KeyReused:
-                return TypedResults.UnprocessableEntity(SubmitPaymentResponse.KeyReused(request.Reference));
-            case SubmissionKind.Replayed:
-                httpContext.Response.Headers[HeaderNames.IdempotentReplayed] = HeaderNames.IdempotentReplayedValue;
-                return FromResult(outcome.Result!);
-            case SubmissionKind.Completed:
-                return FromResult(outcome.Result!);
             default:
-                throw new InvalidOperationException($"Unhandled submission outcome {outcome.Kind}.");
+                throw new InvalidOperationException($"Unhandled submission outcome {outcome.GetType().Name}.");
         }
     }
 
@@ -110,6 +105,7 @@ internal static class PaymentEndpoints
     {
         ILogger logger = loggerFactory.CreateLogger(LogCategory);
         logger.LogInformation("Payment status requested for {Reference}", reference);
+
         if (behaviours.TryTakeStatusUnavailable())
         {
             logger.LogInformation("Simulating status lookup outage for {Reference}", reference);

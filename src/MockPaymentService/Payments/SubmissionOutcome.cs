@@ -1,30 +1,34 @@
 namespace MockPaymentService.Payments;
 
-/// <summary>What the submission service decided; the endpoint turns it into an HTTP status.</summary>
-internal enum SubmissionKind
+/// <summary>
+/// What <see cref="PaymentSubmissionService"/> decided for one <c>POST /payments</c>. One small record per case, each
+/// carrying only what that case needs; <c>PaymentEndpoints</c> turns it into the HTTP answer.
+/// </summary>
+/// <remarks>
+/// This is the result pattern: the service says <i>what happened</i> and knows nothing about HTTP; the endpoint is the
+/// one place that decides the status code. The private constructor means these four are the only cases.
+/// </remarks>
+internal abstract record SubmissionOutcome
 {
-    /// <summary>Carried out now (succeeded or rejected).</summary>
-    Completed = 0,
-    /// <summary>Already carried out earlier; the stored result is returned again.</summary>
-    Replayed = 1,
-    /// <summary>The key was used before with a different body.</summary>
-    KeyReused = 2,
-    /// <summary>Simulated outage: nothing carried out.</summary>
-    Unavailable = 3,
-}
+    private SubmissionOutcome()
+    {
+    }
 
-/// <summary>The decision for one submission, plus the result when there is one.</summary>
-internal sealed record SubmissionOutcome
-{
-    public static readonly SubmissionOutcome Unavailable = new() { Kind = SubmissionKind.Unavailable };
-    public static readonly SubmissionOutcome KeyReused = new() { Kind = SubmissionKind.KeyReused };
+    /// <summary>
+    /// Hold the answer back for <c>TimeoutDelay</c> so the caller times out first. Set by the Slow and
+    /// ProcessThenTimeout behaviours.
+    /// </summary>
+    public bool AnswerLate { get; init; }
 
-    public required SubmissionKind Kind { get; init; }
-    public PaymentResult? Result { get; init; }
+    /// <summary>Carried out now: succeeded (200) or rejected (422). The result is stored.</summary>
+    public sealed record Completed(PaymentResult Result) : SubmissionOutcome;
 
-    public static SubmissionOutcome Completed(PaymentResult result) =>
-        new() { Kind = SubmissionKind.Completed, Result = result };
+    /// <summary>Already carried out earlier with the same key and body: the stored result again, not a second payment.</summary>
+    public sealed record Replayed(PaymentResult Result) : SubmissionOutcome;
 
-    public static SubmissionOutcome Replayed(PaymentResult result) =>
-        new() { Kind = SubmissionKind.Replayed, Result = result };
+    /// <summary>The key was used before with a different body (422 <c>IDEMPOTENCY_KEY_REUSED</c>).</summary>
+    public sealed record KeyReused : SubmissionOutcome;
+
+    /// <summary>Simulated outage (503): nothing carried out, so a later status check gets 404.</summary>
+    public sealed record Unavailable : SubmissionOutcome;
 }

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using FluentValidation;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using MockPaymentService.Behaviour;
 using MockPaymentService.Configuration;
@@ -50,6 +51,8 @@ public sealed class Program
         builder.Services.AddSingleton<PaymentLedger>();
         builder.Services.AddSingleton<BehaviourQueue>();
         builder.Services.AddSingleton<PaymentSubmissionService>();
+        // Stateless, so one instance serves every request.
+        builder.Services.AddSingleton<IValidator<SubmitPaymentRequest>, SubmitPaymentRequestValidator>();
 
         WebApplication app = builder.Build();
 
