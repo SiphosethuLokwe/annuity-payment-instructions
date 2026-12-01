@@ -40,7 +40,7 @@ In SSMS, use the views `vw_PaymentInstruction`, `vw_PaymentInstructionAudit`, `v
 
 ## Debugging in Visual Studio
 
-Step-by-step, one Kafka UI message per scenario: [docs/manual-test-scenarios.md](docs/manual-test-scenarios.md).
+Step-by-step, one Kafka UI message per scenario: [docs/manual-test-scenarios.md](docs/manual-test-scenarios.md). Or run a scenario script, e.g. `scripts/scenarios/b-response-lost-p12345.sh`: it sets the mock, publishes the message and prints which `Debug: <job> only` profile to run next (all 13 are listed in that document).
 
 
 Run the infrastructure in Docker and the service in Visual Studio, so you can step through it from the Kafka message to the payment.

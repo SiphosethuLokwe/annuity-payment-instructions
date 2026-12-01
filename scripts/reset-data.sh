@@ -13,11 +13,12 @@ if [[ "${1:-}" != "-y" ]]; then
   [[ "$answer" =~ ^[Yy]$ ]] || { echo "Nothing deleted."; exit 0; }
 fi
 
-# One transaction: children before parents (audit before instruction), all or nothing.
+# One transaction: children before parents (audit and status checks before instruction), all or nothing.
 # QUOTED_IDENTIFIER must be ON to delete from tables with filtered indexes; sqlcmd -Q starts with it OFF.
 sql "SET QUOTED_IDENTIFIER ON; SET XACT_ABORT ON;
 BEGIN TRANSACTION;
   DELETE FROM [dbo].[PaymentInstructionAudit];
+  DELETE FROM [dbo].[PaymentInstructionStatusCheck];
   DELETE FROM [dbo].[PaymentInstruction];
   DELETE FROM [dbo].[InboxMessage];
   DELETE FROM [dbo].[RejectedInboxMessage];
@@ -26,6 +27,7 @@ BEGIN TRANSACTION;
   DELETE FROM [archive].[RejectedInboxMessage];
   DELETE FROM [archive].[OutboxMessage];
   DBCC CHECKIDENT ('[dbo].[PaymentInstructionAudit]', RESEED, 0) WITH NO_INFOMSGS;
+  DBCC CHECKIDENT ('[dbo].[PaymentInstructionStatusCheck]', RESEED, 0) WITH NO_INFOMSGS;
   DBCC CHECKIDENT ('[dbo].[InboxMessage]', RESEED, 0) WITH NO_INFOMSGS;
   DBCC CHECKIDENT ('[dbo].[OutboxMessage]', RESEED, 0) WITH NO_INFOMSGS;
   ALTER SEQUENCE [dbo].[PaymentReferenceSequence] RESTART;
@@ -45,6 +47,7 @@ clear_mock behaviour
 
 sql "SELECT 'PaymentInstruction' AS [Table], COUNT(*) AS [Rows] FROM [dbo].[PaymentInstruction]
 UNION ALL SELECT 'PaymentInstructionAudit', COUNT(*) FROM [dbo].[PaymentInstructionAudit]
+UNION ALL SELECT 'PaymentInstructionStatusCheck', COUNT(*) FROM [dbo].[PaymentInstructionStatusCheck]
 UNION ALL SELECT 'InboxMessage', COUNT(*) FROM [dbo].[InboxMessage]
 UNION ALL SELECT 'RejectedInboxMessage', COUNT(*) FROM [dbo].[RejectedInboxMessage]
 UNION ALL SELECT 'OutboxMessage', COUNT(*) FROM [dbo].[OutboxMessage]
