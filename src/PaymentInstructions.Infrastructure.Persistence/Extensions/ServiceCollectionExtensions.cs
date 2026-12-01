@@ -10,12 +10,22 @@ using PaymentInstructions.Infrastructure.Persistence.UnitOfWork;
 
 namespace PaymentInstructions.Infrastructure.Persistence.Extensions;
 
+/// <summary>Registers the persistence layer with dependency injection.</summary>
 public static class ServiceCollectionExtensions
 {
+    /// <summary>The name under <c>ConnectionStrings</c> in configuration (the application's least-privilege login).</summary>
     public const string ConnectionStringName = "PaymentInstructions";
+
+    /// <summary>The name of the database health check, reported on <c>/health/ready</c>.</summary>
     public const string DatabaseHealthCheck = "database";
 
     /// <summary>The DbContext, repositories, unit of work and the database health check.</summary>
+    /// <remarks>
+    /// Called by <c>DependencyRegistration.AddPaymentInstructionServices</c> in the API. Everything is scoped: one
+    /// DbContext per request or per worker iteration, so each job run starts with an empty change tracker. Fails at
+    /// startup if the connection string is missing, rather than on the first query. The health check is tagged
+    /// "ready", so the service reports not-ready while the database is unreachable.
+    /// </remarks>
     public static IServiceCollection AddPersistence(this IServiceCollection services)
     {
         services.AddDbContext<PaymentInstructionsDbContext>((provider, options) =>

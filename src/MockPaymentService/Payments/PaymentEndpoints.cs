@@ -6,10 +6,17 @@ using MockPaymentService.Security;
 
 namespace MockPaymentService.Payments;
 
+/// <summary>
+/// The two endpoints that stand in for the real Payment Service: submit a payment, and look up its status.
+/// </summary>
 internal static class PaymentEndpoints
 {
     private const string LogCategory = "MockPaymentService.Payments";
 
+    /// <summary>
+    /// <c>POST /payments</c> needs scope <c>payments.submit</c>; <c>GET /payments/{reference}</c> needs
+    /// <c>payments.read</c>. Without the scope the caller gets 403.
+    /// </summary>
     public static IEndpointRouteBuilder MapPaymentEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost(Routes.Payments, SubmitAsync).RequireAuthorization(AuthorizationPolicies.SubmitPayments);
@@ -17,6 +24,11 @@ internal static class PaymentEndpoints
         return endpoints;
     }
 
+    /// <summary>
+    /// <c>POST /payments</c>. Checks the <c>Idempotency-Key</c> header (400 if missing or over 128 characters)
+    /// and the body (400 with the field errors), then hands over to <see cref="PaymentSubmissionService"/> and
+    /// turns its outcome into an HTTP response.
+    /// </summary>
     private static async Task<Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem>> SubmitAsync(
         [FromHeader(Name = HeaderNames.IdempotencyKey)] string? idempotencyKey,
         SubmitPaymentRequest request,
@@ -45,6 +57,10 @@ internal static class PaymentEndpoints
         return ToHttpResult(outcome, request, httpContext);
     }
 
+    /// <summary>
+    /// Outcome to HTTP: Unavailable is 503; KeyReused is 422 with <c>IDEMPOTENCY_KEY_REUSED</c>; Replayed is the
+    /// stored result plus <c>Idempotent-Replayed: true</c>; Completed is the new result.
+    /// </summary>
     private static Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem> ToHttpResult(
         SubmissionOutcome outcome,
         SubmitPaymentRequest request,
@@ -68,6 +84,7 @@ internal static class PaymentEndpoints
         }
     }
 
+    /// <summary>200 if the payment succeeded; 422 with the reason code if it was rejected.</summary>
     private static Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem> FromResult(
         PaymentResult result)
     {
@@ -77,6 +94,14 @@ internal static class PaymentEndpoints
             : TypedResults.UnprocessableEntity(response);
     }
 
+    /// <summary>
+    /// <c>GET /payments/{reference}</c>: what happened to a payment. 503 if a StatusUnavailable behaviour is
+    /// queued; 404 if no payment was ever carried out for this reference; otherwise 200 with Succeeded or Failed.
+    /// </summary>
+    /// <remarks>
+    /// Our reconciliation job calls this after a timeout. The 404 is what tells it a resend is safe: a request that
+    /// only ever got 503 (Unavailable or Slow) leaves no payment behind, so it also gets 404.
+    /// </remarks>
     private static Results<Ok<PaymentStatusResponse>, NotFound, ProblemHttpResult> GetStatus(
         string reference,
         PaymentLedger ledger,

@@ -15,6 +15,9 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     public async Task DisposeAsync() => await _container.DisposeAsync();
 
+    /// <summary>
+    /// Creates a database with a random name, applies every migration, and returns its connection string.
+    /// </summary>
     public async Task<string> CreateDatabaseAsync()
     {
         SqlConnectionStringBuilder builder = new(_container.GetConnectionString())
@@ -28,12 +31,19 @@ public sealed class SqlServerFixture : IAsyncLifetime
         return builder.ConnectionString;
     }
 
+    /// <summary>
+    /// A new DbContext on the given database. Tests use separate contexts to act like separate workers or to read
+    /// back what was really saved.
+    /// </summary>
     public static PaymentInstructionsDbContext CreateContext(string connectionString) =>
         new(
             new DbContextOptionsBuilder<PaymentInstructionsDbContext>().UseSqlServer(connectionString).Options,
             Microsoft.Extensions.Options.Options.Create(new KafkaTopicOptions()));
 }
 
+/// <summary>
+/// The xUnit collection that shares one <see cref="SqlServerFixture"/> (one container) across all SQL Server tests.
+/// </summary>
 [CollectionDefinition(Name)]
 public sealed class SqlServerTestGroup : ICollectionFixture<SqlServerFixture>
 {

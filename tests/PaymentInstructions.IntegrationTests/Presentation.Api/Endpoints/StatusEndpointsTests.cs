@@ -6,6 +6,14 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Presentation.Api.Endpoints;
 
+/// <summary>
+/// Tests for the status API (<c>GET /api/v1/payment-instructions</c>...) against a fake read store: security,
+/// response shapes and error codes.
+/// </summary>
+/// <remarks>
+/// The service checks the token itself even though the gateway already does (defence in depth): wrong audience,
+/// expired token or missing scope are refused here too.
+/// </remarks>
 public sealed class StatusEndpointsTests(StatusApiFactory factory) : IClassFixture<StatusApiFactory>
 {
     private static readonly string KnownPath = $"/api/v1/payment-instructions/{FakeReadStore.KnownId}";
@@ -26,6 +34,9 @@ public sealed class StatusEndpointsTests(StatusApiFactory factory) : IClassFixtu
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    /// <summary>
+    /// A token issued for the Payment Service can't be used on our API.
+    /// </summary>
     [Fact]
     public async Task Get_TokenForAnotherAudience_Returns401()
     {
@@ -53,6 +64,9 @@ public sealed class StatusEndpointsTests(StatusApiFactory factory) : IClassFixtu
         Assert.Equal(4, view.StatusVersion);
     }
 
+    /// <summary>
+    /// An unknown id returns 404 as a standard problem-details body.
+    /// </summary>
     [Fact]
     public async Task Get_UnknownId_Returns404ProblemDetails()
     {
@@ -94,8 +108,14 @@ public sealed class StatusEndpointsTests(StatusApiFactory factory) : IClassFixtu
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    /// <summary>
+    /// A client with a valid token carrying the read scope.
+    /// </summary>
     private HttpClient ReaderClient() => Client(TestTokens.Create(TestTokens.StatusApiAudience, "openid payment-instructions.read"));
 
+    /// <summary>
+    /// A client that sends the given bearer token.
+    /// </summary>
     private HttpClient Client(string token)
     {
         HttpClient client = factory.CreateClient();

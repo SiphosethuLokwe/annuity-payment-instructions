@@ -7,8 +7,14 @@ using PaymentInstructions.Infrastructure.Persistence.Constants;
 
 namespace PaymentInstructions.Infrastructure.Persistence.Mappings;
 
+/// <summary>How <c>PaymentInstruction</c> maps to the <c>dbo.PaymentInstruction</c> table.</summary>
 internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration<PaymentInstruction>
 {
+    /// <summary>Called by EF Core when it builds the model.</summary>
+    /// <remarks>
+    /// <c>RecordedTransitions</c>, <c>RecordedChecks</c> and <c>IsFinal</c> are ignored: they live in memory only
+    /// (the first two become audit and status-check rows on save).
+    /// </remarks>
     public void Configure(EntityTypeBuilder<PaymentInstruction> builder)
     {
         builder.ToTable(TableNames.PaymentInstruction);
@@ -22,6 +28,10 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
         ConfigureIndexes(builder);
     }
 
+    /// <summary>
+    /// Column types for every property. The Id is made in code (GUID v7), not by the database. Frequency is stored as
+    /// its code (for example "MONTHLY"). <c>RowVersion</c> is the optimistic-concurrency token.
+    /// </summary>
     private static void ConfigureColumns(EntityTypeBuilder<PaymentInstruction> builder)
     {
         builder.Property(p => p.Id).HasColumnType(ColumnDataType.UniqueIdentifier).ValueGeneratedNever();
@@ -50,6 +60,7 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
         builder.Property(p => p.RowVersion).HasColumnType(ColumnDataType.RowVersion).IsRowVersion();
     }
 
+    /// <summary>The status is stored as a tinyint in <c>StatusId</c>, with a foreign key to the status lookup table.</summary>
     private static void ConfigureStatus(EntityTypeBuilder<PaymentInstruction> builder)
     {
         builder.Property(p => p.Status).HasColumnName("StatusId").HasColumnType(ColumnDataType.TinyInt).HasConversion<byte>();
@@ -60,8 +71,13 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
             .OnDelete(DeleteBehavior.Restrict);
     }
 
+    /// <summary>
+    /// The unique indexes are business rules the database enforces; the filtered <c>IX_PaymentInstruction_Due</c>
+    /// is what the submit and reconcile jobs search.
+    /// </summary>
     private static void ConfigureIndexes(EntityTypeBuilder<PaymentInstruction> builder)
     {
+        // The reference is the Idempotency-Key: it must never repeat. One instruction per activation event.
         builder.HasIndex(p => p.Reference).IsUnique().HasDatabaseName("UX_PaymentInstruction_Reference");
         builder.HasIndex(p => p.SourceEventId).IsUnique().HasDatabaseName("UX_PaymentInstruction_SourceEventId");
 
@@ -71,7 +87,8 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
             .HasFilter("[StatusId] <> 5 AND [StatusId] <> 7")
             .HasDatabaseName("UX_PaymentInstruction_ActivePerAnnuity");
 
-        // Workers only ever search unfinished rows (Pending 1, Submitting 2, Unknown 3).
+        // Workers only ever search unfinished rows (Pending 1, Submitting 2, Unknown 3). LeaseExpiresAtUtc is included
+        // so reconciliation can spot expired leases without reading the table itself.
         builder.HasIndex(p => new { p.Status, p.NextAttemptAtUtc })
             .HasFilter("[StatusId] IN (1, 2, 3)")
             .IncludeProperties(p => p.LeaseExpiresAtUtc)

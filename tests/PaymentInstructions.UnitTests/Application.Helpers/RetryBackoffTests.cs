@@ -4,6 +4,10 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Helpers;
 
+/// <summary>
+/// Unit tests for <c>RetryBackoff</c>: the wait before the next retry doubles each attempt (10 s, 20 s, 40 s...), is
+/// capped at a maximum, and gets a little randomness (jitter) so many failed rows don't all retry at the same second.
+/// </summary>
 public sealed class RetryBackoffTests
 {
     [Theory]
@@ -36,6 +40,9 @@ public sealed class RetryBackoffTests
         Assert.InRange(delay.TotalSeconds, 11.99, 12.0);
     }
 
+    /// <summary>
+    /// A very high attempt number must still give the capped delay, not an overflow or a negative wait.
+    /// </summary>
     [Fact]
     public void DelayFor_HugeAttemptNumber_DoesNotOverflow()
     {
@@ -44,6 +51,9 @@ public sealed class RetryBackoffTests
         Assert.Equal(TimeSpan.FromMinutes(15), backoff.DelayFor(int.MaxValue));
     }
 
+    /// <summary>
+    /// A backoff whose "random" value is fixed, so the jitter is predictable in the test.
+    /// </summary>
     private static RetryBackoff Create(double random) =>
         new(Microsoft.Extensions.Options.Options.Create(new RetryBackoffOptions()), new FixedRandomSource(random));
 }

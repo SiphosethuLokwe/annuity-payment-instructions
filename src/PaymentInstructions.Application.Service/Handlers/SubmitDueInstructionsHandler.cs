@@ -24,6 +24,10 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// can't let a later instruction's lease run out while it waits its turn. If the reconciler has taken the
 /// instruction in the meantime, that save fails on RowVersion and the instruction is not sent.
 /// </summary>
+/// <remarks>
+/// Job 3, run every second by <c>InstructionSubmitterWorker</c>. Two kinds of save: the claim (many rows, one short
+/// transaction, no HTTP inside it) and then, per instruction, the lease renewal and the outcome.
+/// </remarks>
 public sealed class SubmitDueInstructionsHandler(
     IPaymentInstructionRepository instructions,
     IPaymentInstructionsUnitOfWork unitOfWork,
@@ -38,6 +42,10 @@ public sealed class SubmitDueInstructionsHandler(
 
     private readonly ProcessingOptions _options = options.Value;
 
+    /// <summary>
+    /// One run: claims a batch of due Pending instructions, then sends them one at a time. Returns how many got an
+    /// answer recorded (any outcome).
+    /// </summary>
     public async Task<int> SubmitPendingInstructionsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<PaymentInstruction> claimed = await ClaimPendingInstructionsAsync(cancellationToken);
@@ -53,6 +61,7 @@ public sealed class SubmitDueInstructionsHandler(
             activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
+                // Renew and save the lease first. If that fails, reconciliation has taken the row: don't send.
                 if (!await TryRenewLeaseAsync(instruction, cancellationToken))
                 {
                     continue;
@@ -63,6 +72,8 @@ public sealed class SubmitDueInstructionsHandler(
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                // Usually the outcome save failed. We may have sent it, so don't guess: the row stays Submitting, its
+                // lease runs out and reconciliation asks the Payment Service.
                 unitOfWork.DiscardChanges();
                 metrics.RecordSubmission(MetricOutcomes.Error);
                 logger.LogError(ex, "Could not record the submission outcome of {InstructionReference}; its lease will expire and reconciliation will check it", instruction.Reference);
@@ -72,6 +83,14 @@ public sealed class SubmitDueInstructionsHandler(
         return submitted;
     }
 
+    /// <summary>
+    /// In one short transaction: lock up to <c>BatchSize</c> due Pending rows (UPDLOCK, READPAST, so other copies
+    /// skip them), move each to Submitting with a lease, save, commit.
+    /// </summary>
+    /// <remarks>
+    /// The transaction ends before any HTTP call, so no database lock is held while waiting on the Payment Service.
+    /// From here on, the Submitting status and the lease are what keep other workers away.
+    /// </remarks>
     private async Task<IReadOnlyList<PaymentInstruction>> ClaimPendingInstructionsAsync(CancellationToken cancellationToken)
     {
         try
@@ -100,6 +119,14 @@ public sealed class SubmitDueInstructionsHandler(
         }
     }
 
+    /// <summary>
+    /// Pushes the lease forward and saves it, just before the call. Returns false (don't send) if the save fails on
+    /// RowVersion, meaning reconciliation changed the row since we claimed it.
+    /// </summary>
+    /// <remarks>
+    /// This is the fencing check: a worker that was slow or paused can't send an instruction someone else now owns.
+    /// Logged as "taken over by reconciliation before it was sent" with metric outcome <c>lease_lost</c>.
+    /// </remarks>
     private async Task<bool> TryRenewLeaseAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         instruction.RenewLease(timeProvider.GetUtcNow().UtcDateTime, _options.SubmissionLease);
@@ -117,6 +144,14 @@ public sealed class SubmitDueInstructionsHandler(
         }
     }
 
+    /// <summary>
+    /// POSTs the instruction (reference as Idempotency-Key) and turns the answer into the next status:
+    /// accepted = Succeeded, refused = Failed, didn't get through = Pending (retry), don't know = Unknown (check, never resend).
+    /// </summary>
+    /// <remarks>
+    /// <c>PaymentServiceClient</c> decides which HTTP results are which. The outcome, its audit row and its event are
+    /// saved together.
+    /// </remarks>
     private async Task SendToPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         logger.LogInformation("Submitting {InstructionReference}, attempt {Attempt}", instruction.Reference, instruction.SubmissionAttempts);

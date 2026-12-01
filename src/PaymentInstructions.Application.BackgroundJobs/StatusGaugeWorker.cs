@@ -9,6 +9,10 @@ using PaymentInstructions.Domain.Repository;
 namespace PaymentInstructions.Application.BackgroundJobs;
 
 /// <summary>Feeds instructions_by_status and oldest_unknown_age_seconds, which the ManualReview and stuck-Unknown alerts use.</summary>
+/// <remarks>
+/// Runs every <c>Workers:StatusGaugeInterval</c> (default 15 s). Without it Prometheus would only see events
+/// (counters), not how many instructions are sitting in each status right now.
+/// </remarks>
 internal sealed class StatusGaugeWorker(IServiceScopeFactory scopeFactory, IPaymentInstructionMetrics metrics, TimeProvider timeProvider, ILogger<StatusGaugeWorker> logger)
     : PollingWorker(scopeFactory, metrics, timeProvider, logger)
 {
@@ -16,9 +20,14 @@ internal sealed class StatusGaugeWorker(IServiceScopeFactory scopeFactory, IPaym
 
     protected override string WorkerName => Name;
 
+    /// <summary>How often the gauges are refreshed (<c>Workers:StatusGaugeInterval</c>).</summary>
     protected override TimeSpan Interval(IServiceProvider services) =>
         services.GetRequiredService<IOptions<WorkerOptions>>().Value.StatusGaugeInterval;
 
+    /// <summary>
+    /// Counts instructions per status and works out how long the oldest Unknown one has been waiting (0 if none),
+    /// then sets both gauges. Read-only: it changes no data.
+    /// </summary>
     protected override async Task<int> RunOnceAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         IPaymentInstructionReadStore store = services.GetRequiredService<IPaymentInstructionReadStore>();

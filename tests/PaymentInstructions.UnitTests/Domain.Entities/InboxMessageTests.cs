@@ -4,6 +4,10 @@ using PaymentInstructions.Domain.Entities.Exceptions;
 
 namespace PaymentInstructions.UnitTests.Domain.Entities;
 
+/// <summary>
+/// Unit tests for the <see cref="InboxMessage"/> entity: receiving, processing, rejecting, retrying and deferring a
+/// message, and that only a Received message can change.
+/// </summary>
 public sealed class InboxMessageTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc);
@@ -21,6 +25,9 @@ public sealed class InboxMessageTests
         Assert.Equal(0, message.ProcessingAttempts);
     }
 
+    /// <summary>
+    /// Even an empty payload is saved; it is judged later. Nothing from Kafka is thrown away before it is recorded.
+    /// </summary>
     [Fact]
     public void Receive_EmptyPayload_StillReceivedSoNothingIsLost()
     {
@@ -58,6 +65,10 @@ public sealed class InboxMessageTests
         Assert.Throws<DomainRuleException>(() => message.MarkProcessed(Guid.NewGuid(), Now));
     }
 
+    /// <summary>
+    /// Rejecting creates a separate rejected-message record; the inbox row itself has no "Rejected" status because it
+    /// leaves the inbox.
+    /// </summary>
     [Fact]
     public void Reject_Received_ReturnsTheRejectedMessageAndLeavesNoRejectionStateOnTheInboxRow()
     {
@@ -115,6 +126,10 @@ public sealed class InboxMessageTests
         Assert.Equal(until, message.NextAttemptAtUtc);
     }
 
+    /// <summary>
+    /// The enum numbers must match the rows in the status lookup table, or the foreign key would point at the wrong
+    /// status.
+    /// </summary>
     [Fact]
     public void Statuses_HaveTheValuesStoredInTheLookupTable()
     {
@@ -123,12 +138,18 @@ public sealed class InboxMessageTests
         Assert.Equal(4, (byte)InboxMessageStatus.Failed);
     }
 
+    /// <summary>
+    /// Rejected messages live in their own table, so "Rejected" must not come back as an inbox status.
+    /// </summary>
     [Fact]
     public void Statuses_RejectedIsNotAnInboxState()
     {
         Assert.DoesNotContain("Rejected", Enum.GetNames<InboxMessageStatus>());
     }
 
+    /// <summary>
+    /// A new Received message at offset 42.
+    /// </summary>
     private static InboxMessage Received() =>
         InboxMessage.Receive(EventId, "annuities.activated.v1", 0, 42, "{}", Now, null);
 }

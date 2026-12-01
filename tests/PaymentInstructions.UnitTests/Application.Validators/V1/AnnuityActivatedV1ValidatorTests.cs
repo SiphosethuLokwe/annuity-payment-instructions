@@ -6,8 +6,16 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Validators.V1;
 
+/// <summary>
+/// Unit tests for <c>AnnuityActivatedV1Validator</c>: the rules an activation event must pass before it can become a
+/// payment instruction (required fields, id formats, amount range, frequency, payment day 1 to 28, event type).
+/// Anything that fails is rejected with the field named.
+/// </summary>
 public sealed class AnnuityActivatedV1ValidatorTests
 {
+    /// <summary>
+    /// The validator with a maximum payment amount of R1 000 000.
+    /// </summary>
     private readonly AnnuityActivatedV1Validator _validator = new(Microsoft.Extensions.Options.Options.Create(new ActivationValidationOptions { MaxPaymentAmount = 1_000_000m }));
 
     [Fact]

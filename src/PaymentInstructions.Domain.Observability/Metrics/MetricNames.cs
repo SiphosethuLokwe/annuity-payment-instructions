@@ -1,5 +1,13 @@
 namespace PaymentInstructions.Domain.Observability.Metrics;
 
+/// <summary>
+/// The Prometheus names of every metric and label, in one place so the code, the dashboards and the alert rules
+/// all use the same spelling.
+/// </summary>
+/// <remarks>
+/// Naming follows Prometheus conventions: <c>_total</c> for counters, <c>_seconds</c> for durations and ages.
+/// Renaming one breaks the dashboards and alerts under <c>monitoring/</c>.
+/// </remarks>
 public static class MetricNames
 {
     public const string InboxMessagesReceived = "inbox_messages_received_total";
@@ -20,6 +28,7 @@ public static class MetricNames
     public const string CircuitBreakerOpen = "circuit_breaker_open";
     public const string ConsumerErrors = "activation_consumer_errors_total";
 
+    // Label names: the extra dimension a metric is split by, for example outcome="succeeded".
     public const string OutcomeLabel = "outcome";
     public const string StageLabel = "stage";
     public const string TableLabel = "table";

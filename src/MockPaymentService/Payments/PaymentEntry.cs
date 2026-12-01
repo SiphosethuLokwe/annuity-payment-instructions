@@ -7,9 +7,12 @@ internal sealed record PaymentEntry
     public required string IdempotencyKey { get; init; }
     public required SubmitPaymentRequest Request { get; init; }
     public PaymentResult? Result { get; init; }
+    /// <summary>How many requests arrived with this key, retries included.</summary>
     public required int RequestsReceived { get; init; }
+    /// <summary>How many times the payment was carried out (0 or 1).</summary>
     public required int Executions { get; init; }
 
+    /// <summary>The entry for the first request with a new key: received once, not carried out yet.</summary>
     public static PaymentEntry FirstReceipt(string idempotencyKey, SubmitPaymentRequest request) => new()
     {
         IdempotencyKey = idempotencyKey,
@@ -18,12 +21,18 @@ internal sealed record PaymentEntry
         Executions = 0,
     };
 
+    /// <summary>
+    /// Another request with the same key arrived; counts it. The stored body is replaced only while nothing has
+    /// been carried out yet (for example the earlier tries got 503). After that, the original body is kept,
+    /// because later requests are compared with it to spot a reused key.
+    /// </summary>
     public PaymentEntry Received(SubmitPaymentRequest request) => this with
     {
         Request = Result is null ? request : Request,
         RequestsReceived = RequestsReceived + 1,
     };
 
+    /// <summary>The payment was carried out (succeeded or rejected): stores the result and counts it.</summary>
     public PaymentEntry Executed(PaymentResult result) => this with
     {
         Result = result,

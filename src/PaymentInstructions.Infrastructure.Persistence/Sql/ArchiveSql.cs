@@ -7,6 +7,7 @@ namespace PaymentInstructions.Infrastructure.Persistence.Sql;
 /// </summary>
 internal static class ArchiveSql
 {
+    /// <summary>Processed (StatusId 2) inbox rows older than the cut-off.</summary>
     public const string ArchiveInboxBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[InboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[Partition], DELETED.[Offset], DELETED.[Payload], " +
@@ -16,6 +17,7 @@ internal static class ArchiveSql
         "[LastErrorCode], [ProcessingAttempts], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId], [TraceParent]) " +
         "WHERE [StatusId] = 2 AND [ProcessedAtUtc] < @olderThanUtc";
 
+    /// <summary>Rejected messages older than the cut-off.</summary>
     public const string ArchiveRejectedBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[RejectedInboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[Partition], DELETED.[Offset], DELETED.[Payload], " +
@@ -25,6 +27,7 @@ internal static class ArchiveSql
         "[RejectionReasonCode], [RejectionDetail], [ProcessingAttempts], [ReceivedAtUtc], [RejectedAtUtc]) " +
         "WHERE [RejectedAtUtc] < @olderThanUtc";
 
+    /// <summary>Published outbox events older than the cut-off. Unsent events (PublishedAtUtc NULL) never qualify.</summary>
     public const string ArchiveOutboxBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[OutboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[MessageKey], DELETED.[EventType], DELETED.[Payload], " +

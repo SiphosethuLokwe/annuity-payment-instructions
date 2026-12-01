@@ -21,6 +21,11 @@ using PaymentInstructions.Domain.UnitOfWork;
 namespace PaymentInstructions.Application.Service.Handlers;
 
 /// <summary>Turns Received inbox messages into Pending instructions, or rejects them with a reason.</summary>
+/// <remarks>
+/// Job 2, run every second by <c>InstructionCreatorWorker</c>. Checks run cheapest first: JSON, schema version,
+/// field rules, then the annuity system (eligibility), then "already has a live instruction". A rejection is final;
+/// only "annuity system unavailable" is retried.
+/// </remarks>
 public sealed class CreateInstructionFromInboxHandler(
     IInboxRepository inbox,
     IPaymentInstructionRepository instructions,
@@ -39,6 +44,14 @@ public sealed class CreateInstructionFromInboxHandler(
 
     private readonly ProcessingOptions _options = options.Value;
 
+    /// <summary>
+    /// One run: claims a batch of due Received messages, then handles them one by one. Returns how many were handled
+    /// (created, rejected or rescheduled).
+    /// </summary>
+    /// <remarks>
+    /// Each message gets its own save, so one bad message doesn't undo the others. If one throws, it stays Received
+    /// and becomes due again when its 30 s claim runs out.
+    /// </remarks>
     public async Task<int> CreateInstructionsFromInboxAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<long> claimed = await ClaimReceivedMessagesAsync(cancellationToken);
@@ -61,6 +74,7 @@ public sealed class CreateInstructionFromInboxHandler(
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                // Forget this message's unsaved changes so they don't leak into the next message's save.
                 unitOfWork.DiscardChanges();
                 metrics.RecordInboxProcessed(MetricOutcomes.Error);
                 logger.LogError(ex, "Could not process inbox message {InboxMessageId}; it stays Received and is retried", inboxMessageId);
@@ -74,6 +88,10 @@ public sealed class CreateInstructionFromInboxHandler(
     /// Same pattern as the submission and reconciliation claims: inside one transaction, lock due rows with
     /// UPDLOCK, READPAST (another creator skips them), push their next attempt forward, and save.
     /// </summary>
+    /// <remarks>
+    /// Returns only the ids: each message is loaded again just before it's handled, after the claim transaction has
+    /// committed and released its locks. The 30 s <c>Defer</c> is what keeps other copies away from then on.
+    /// </remarks>
     private async Task<IReadOnlyList<long>> ClaimReceivedMessagesAsync(CancellationToken cancellationToken)
     {
         try
@@ -107,6 +125,10 @@ public sealed class CreateInstructionFromInboxHandler(
         }
     }
 
+    /// <summary>
+    /// Handles one inbox message from start to finish: reject it, schedule a retry, or create the instruction.
+    /// Returns false only if the message is gone or no longer Received (another worker finished it).
+    /// </summary>
     private async Task<bool> ValidateAndCreateInstructionAsync(long inboxMessageId, CancellationToken cancellationToken)
     {
         InboxMessage? message = await inbox.GetAsync(inboxMessageId, cancellationToken);
@@ -115,6 +137,7 @@ public sealed class CreateInstructionFromInboxHandler(
             return false;
         }
 
+        // Continue the trace the activation arrived with, so this step joins the publisher's trace.
         using Activity? activity = InstructionTracing.Start(InstructionTracing.CreateOperation, message.TraceParent);
 
         if (await inbox.IsAlreadyRejectedAsync(message, cancellationToken))
@@ -126,6 +149,7 @@ public sealed class CreateInstructionFromInboxHandler(
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         AnnuityActivatedV1? activation = ActivationJson.TryDeserialize(message.Payload);
 
+        // Cheapest checks first; each failure is a final rejection (it would fail the same way on a retry).
         if (activation is null || message.EventId is null)
         {
             await RejectInboxMessageAsync(message, InboxRejectionReason.MalformedPayload, "Payload is not a valid AnnuityActivated JSON object with an eventId.", null, nowUtc, cancellationToken);
@@ -148,6 +172,7 @@ public sealed class CreateInstructionFromInboxHandler(
             return true;
         }
 
+        // The only call to another system here. If it's down, that's temporary: retry later, don't reject.
         EligibilityResult eligibilityResult;
         try
         {
@@ -171,6 +196,8 @@ public sealed class CreateInstructionFromInboxHandler(
             return true;
         }
 
+        // One live instruction per annuity. If two messages race past this check, the unique index
+        // UX_PaymentInstruction_ActivePerAnnuity refuses the second save; it is retried and then rejected here.
         if (await instructions.HasActiveInstructionAsync(activation.AnnuityId!, cancellationToken))
         {
             await RejectInboxMessageAsync(message, InboxRejectionReason.ActiveInstructionExists, "Annuity already has an active payment instruction.", annuityId, nowUtc, cancellationToken);
@@ -181,6 +208,14 @@ public sealed class CreateInstructionFromInboxHandler(
         return true;
     }
 
+    /// <summary>
+    /// Creates the Pending instruction with a new reference (P-...) from the SQL sequence, and marks the inbox message
+    /// Processed, in one save.
+    /// </summary>
+    /// <remarks>
+    /// The id is a GUID v7 (time-ordered), made in code so it is known before the save. A reference taken from the
+    /// sequence is never reused, even if this save fails, so there can be gaps; that's fine.
+    /// </remarks>
     private async Task SaveNewInstructionAsync(InboxMessage message, AnnuityActivatedV1 activation, DateTime nowUtc, CancellationToken cancellationToken)
     {
         if (!PaymentFrequencyCodes.TryParse(activation.PaymentFrequency, out PaymentFrequency frequency))
@@ -221,6 +256,14 @@ public sealed class CreateInstructionFromInboxHandler(
             message.EventId);
     }
 
+    /// <summary>
+    /// Final "no" for this message: moves it from the inbox to RejectedInboxMessage and writes a
+    /// <c>PaymentInstructionRejected</c> event to the outbox, in one save.
+    /// </summary>
+    /// <remarks>
+    /// The reason goes into the event so the activation side finds out. Logged as a warning, not an error: the system
+    /// did the right thing.
+    /// </remarks>
     private async Task RejectInboxMessageAsync(
         InboxMessage message,
         InboxRejectionReason reason,
@@ -244,6 +287,10 @@ public sealed class CreateInstructionFromInboxHandler(
             reason);
     }
 
+    /// <summary>
+    /// The annuity system was unavailable: keeps the message Received and schedules the next try with backoff.
+    /// After <c>Processing:MaxEligibilityAttempts</c> (5) it is marked Failed for a person to look at.
+    /// </summary>
     private async Task ScheduleRetryOrFailAsync(InboxMessage message, EligibilityUnavailableException ex, DateTime nowUtc, CancellationToken cancellationToken)
     {
         DateTime nextAttemptAtUtc = nowUtc + backoff.DelayFor(message.ProcessingAttempts + 1);
@@ -271,6 +318,10 @@ public sealed class CreateInstructionFromInboxHandler(
         logger.LogInformation("Removed inbox message {InboxMessageId}: event {EventId} was already rejected", message.Id, message.EventId);
     }
 
+    /// <summary>
+    /// The annuity id to put on a rejection, or null if it is missing or too long (over 50 characters) to be a real
+    /// one. Stops a garbage value from breaking the save of the rejection itself.
+    /// </summary>
     private static string? BoundedAnnuityId(string? annuityId) =>
         string.IsNullOrWhiteSpace(annuityId) || annuityId.Length > RejectionAnnuityIdMaxLength ? null : annuityId;
 }

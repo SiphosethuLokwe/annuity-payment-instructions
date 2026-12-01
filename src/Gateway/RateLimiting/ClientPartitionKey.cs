@@ -10,6 +10,15 @@ internal static class ClientPartitionKey
     private const string IpPrefix = "ip:";
     private const string UnknownAddress = "unknown";
 
+    /// <summary>
+    /// Returns the key the rate limiter counts this request against: <c>client:&lt;id&gt;</c> when the token names
+    /// a client, otherwise <c>ip:&lt;address&gt;</c>.
+    /// </summary>
+    /// <remarks>
+    /// Called by <see cref="RateLimitingSetup"/> for every request, and again to name the client in the 429 log.
+    /// Counting per client rather than per IP means two services behind the same proxy don't share one limit,
+    /// and one busy client can't use up another's allowance.
+    /// </remarks>
     public static string Resolve(HttpContext context)
     {
         string? clientId = context.User.FindFirst(ClientClaimTypes.AuthorizedParty)?.Value

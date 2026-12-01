@@ -10,6 +10,15 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>SubmitDueInstructionsHandler</c>, the job that sends Pending instructions to the Payment
+/// Service.
+/// </summary>
+/// <remarks>
+/// Each outcome is checked: accepted, so Succeeded; rejected, so Failed; temporary failure, so back to Pending with
+/// backoff (ManualReview at the limit); timeout or unclear, so Unknown and <b>not</b> resent. Also covers the lease
+/// being renewed before each call and what happens when a save fails.
+/// </remarks>
 public sealed class SubmitDueInstructionsHandlerTests
 {
     private readonly FakeInboxRepository _inbox = new();
@@ -19,6 +28,9 @@ public sealed class SubmitDueInstructionsHandlerTests
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
+    /// <summary>
+    /// Wires a fake unit of work to the fake repositories.
+    /// </summary>
     public SubmitDueInstructionsHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
@@ -45,6 +57,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Succeeded}"));
     }
 
+    /// <summary>
+    /// An "accepted" response without a payment id isn't trusted as proof of payment; it goes to Unknown so
+    /// reconciliation confirms it.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_AcceptedWithoutAPaymentId_MarksUnknownInsteadOfSucceeded()
     {
@@ -59,6 +75,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Unknown}"));
     }
 
+    /// <summary>
+    /// Each call takes 20 s here, so by the third instruction the batch's original lease would have run out. Proves
+    /// the lease is renewed just before each call: every instruction has the full 30 s when it is sent.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_SlowServiceAcrossABatch_EveryInstructionStillHoldsALiveLeaseWhenSent()
     {
@@ -81,6 +101,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.All(leaseLeftAtSend, left => Assert.Equal(TimeSpan.FromSeconds(30), left));
     }
 
+    /// <summary>
+    /// If the lease-renewal save fails (reconciliation took the row while it waited), that instruction is <b>not</b>
+    /// sent, <c>lease_lost</c> is counted, and the batch carries on with the next one.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_ReconcilerTookTheInstructionFirst_DoesNotSendItAndCarriesOn()
     {
@@ -122,6 +146,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.TransientFailure}"));
     }
 
+    /// <summary>
+    /// The P-12345 case at the submit step: a timeout means we don't know if it was paid, so it goes to Unknown and
+    /// is never resent blindly.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_Timeout_MarksUnknownAndDoesNotResend()
     {
@@ -139,6 +167,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Unknown}"));
     }
 
+    /// <summary>
+    /// With the Payment Service always down, retries stop at the limit and a person is asked, so there is no endless
+    /// loop.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_ServiceAlwaysUnavailable_StopsAfterTheLimitInManualReview()
     {
@@ -170,6 +202,10 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Empty(_paymentService.Submissions);
     }
 
+    /// <summary>
+    /// If the call went out but saving the result fails, the instruction is left Submitting with its lease. When the
+    /// lease runs out, reconciliation asks the Payment Service, so the result is recovered without a blind resend.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_SaveOfTheOutcomeFails_DiscardsCountsAndLeavesItForReconciliation()
     {
@@ -185,6 +221,9 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"submission:{MetricOutcomes.Error}"));
     }
 
+    /// <summary>
+    /// If the claim itself can't be saved, nothing is sent and the worker failure is counted.
+    /// </summary>
     [Fact]
     public async Task SubmitDueAsync_ClaimFails_DiscardsCountsAndRethrows()
     {
@@ -197,6 +236,9 @@ public sealed class SubmitDueInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.InstructionSubmitter}"));
     }
 
+    /// <summary>
+    /// Adds a new Pending instruction, due now.
+    /// </summary>
     private PaymentInstruction Pending(string reference = "P-12345", string annuityId = "ANN-100245")
     {
         PaymentInstruction instruction = TestData.Instruction(reference, annuityId);
@@ -204,6 +246,9 @@ public sealed class SubmitDueInstructionsHandlerTests
         return instruction;
     }
 
+    /// <summary>
+    /// Builds the handler with the fakes and the given submission attempt limit.
+    /// </summary>
     private SubmitDueInstructionsHandler Handler(int maxSubmissionAttempts = 5) =>
         new(
             _instructions,

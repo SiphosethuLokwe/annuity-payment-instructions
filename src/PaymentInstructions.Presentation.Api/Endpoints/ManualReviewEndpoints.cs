@@ -20,11 +20,14 @@ internal static class ManualReviewEndpoints
     public const int MaxExternalPaymentIdLength = 100;
 
     private const string ActorPrefix = "operator:";
+
+    /// <summary>Keycloak's "authorized party": the client id the token was issued to.</summary>
     private const string ClientIdClaim = "azp";
     private const string SubjectClaim = "sub";
     private const string UnknownCaller = "unknown";
     private const int MaxActorLength = 100;
 
+    /// <summary>Maps <c>POST /api/v1/payment-instructions/{id}/review</c>, protected by the <c>ManualReview</c> policy. Called by <c>Program.BuildAsync</c>.</summary>
     public static IEndpointRouteBuilder MapManualReviewEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost(Path, ResolveAsync)
@@ -35,6 +38,14 @@ internal static class ManualReviewEndpoints
         return app;
     }
 
+    /// <summary>
+    /// Validates the request, passes the decision to <c>ResolveManualReviewHandler</c>, and maps its result to HTTP.
+    /// </summary>
+    /// <remarks>
+    /// 200 with the updated instruction; 400 if the request is invalid; 404 if the id doesn't exist; 409 if the
+    /// instruction isn't in ManualReview, or if it changed while the decision was being saved (row version), in which
+    /// case the operator should read it again and decide on its current state.
+    /// </remarks>
     private static async Task<Results<Ok<PaymentInstructionView>, ProblemHttpResult>> ResolveAsync(
         Guid id,
         ManualReviewRequest request,
@@ -69,6 +80,8 @@ internal static class ManualReviewEndpoints
         };
     }
 
+    /// <summary>Returns the first problem with the request as a message, or null if it's valid.</summary>
+    /// <remarks>A decision is required (by name), a reason is required, and MarkSucceeded also needs the provider's payment id.</remarks>
     private static string? Validate(ManualReviewRequest request)
     {
         // Names only: Enum.TryParse would also accept "2", and a number in an audit trail decision is a trap.
@@ -92,6 +105,11 @@ internal static class ManualReviewEndpoints
         return null;
     }
 
+    /// <summary>
+    /// Who made the decision, for the audit row: <c>operator:</c> plus the client id from the token (or the subject if
+    /// there's no client id), cut to the column length.
+    /// </summary>
+    /// <remarks>Taken from the token, never from the request body, so a caller can't record a decision in someone else's name.</remarks>
     private static string Actor(ClaimsPrincipal user)
     {
         string caller = user.FindFirst(ClientIdClaim)?.Value ?? user.FindFirst(SubjectClaim)?.Value ?? UnknownCaller;

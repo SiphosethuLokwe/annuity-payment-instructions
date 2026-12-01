@@ -9,6 +9,10 @@ using PaymentInstructions.Infrastructure.Kafka.Factories;
 namespace PaymentInstructions.Infrastructure.Kafka.Producers;
 
 /// <summary>One long-lived idempotent producer (Acks = All). Returns only when the broker has acknowledged.</summary>
+/// <remarks>
+/// Used by <c>PublishOutboxHandler</c> (job 5). Because it waits for the acknowledgement, the outbox row is marked
+/// published only once Kafka really has the event. If this throws, the row stays unpublished and is sent next time.
+/// </remarks>
 internal sealed class KafkaEventPublisher : IEventPublisher, IDisposable
 {
     private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(10);
@@ -16,6 +20,7 @@ internal sealed class KafkaEventPublisher : IEventPublisher, IDisposable
     private readonly IProducer<string, string> _producer;
     private readonly ILogger<KafkaEventPublisher> _logger;
 
+    /// <summary>Creates the producer once for the life of the app; producer errors are logged as warnings.</summary>
     public KafkaEventPublisher(KafkaClientConfigFactory configFactory, ILogger<KafkaEventPublisher> logger)
     {
         _logger = logger;
@@ -24,6 +29,12 @@ internal sealed class KafkaEventPublisher : IEventPublisher, IDisposable
             .Build();
     }
 
+    /// <summary>
+    /// Sends one outbox event to its topic and waits for Kafka to confirm it. The key decides the partition: for a
+    /// status change it is the instruction id, so all events for one instruction stay in order; for a rejection it
+    /// is the annuity id. The event id, event type and trace
+    /// context go in headers.
+    /// </summary>
     public async Task PublishAsync(OutboxEnvelope envelope, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(envelope);
@@ -56,6 +67,9 @@ internal sealed class KafkaEventPublisher : IEventPublisher, IDisposable
         }
     }
 
+    /// <summary>
+    /// On shutdown, waits up to 10 s for any messages still in the producer's buffer to be sent, then closes it.
+    /// </summary>
     public void Dispose()
     {
         _producer.Flush(FlushTimeout);

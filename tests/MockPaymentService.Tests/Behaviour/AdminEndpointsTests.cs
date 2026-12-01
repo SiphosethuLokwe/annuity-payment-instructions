@@ -4,6 +4,14 @@ using MockPaymentService.Tests.Support;
 
 namespace MockPaymentService.Tests.Behaviour;
 
+/// <summary>
+/// Tests for the mock Payment Service's <c>/admin</c> endpoints, which scripted tests and demos use to make the mock
+/// misbehave on purpose.
+/// </summary>
+/// <remarks>
+/// Behaviours (reject, unavailable, slow, process-then-timeout, status-unavailable) are queued and used one per
+/// request, first in first out; with an empty queue every request succeeds.
+/// </remarks>
 public sealed class AdminEndpointsTests : IDisposable
 {
     private readonly MockPaymentServiceFactory _factory = new();
@@ -18,6 +26,10 @@ public sealed class AdminEndpointsTests : IDisposable
 
     public void Dispose() => _factory.Dispose();
 
+    /// <summary>
+    /// Proves a queued behaviour is used up: two 503s, then back to normal. A test can simulate "down for two tries"
+    /// exactly.
+    /// </summary>
     [Fact]
     public async Task EnqueueBehaviour_CountOfTwo_AppliesToNextTwoSubmissionsOnly()
     {
@@ -53,6 +65,9 @@ public sealed class AdminEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    /// <summary>
+    /// Count must be 1 to 1000; anything else is refused rather than silently queuing nothing or flooding the queue.
+    /// </summary>
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -89,6 +104,10 @@ public sealed class AdminEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    /// <summary>
+    /// Clearing the ledger makes the mock forget payments, so a status check then returns 404. Used to reset between
+    /// demo runs.
+    /// </summary>
     [Fact]
     public async Task ClearPayments_StoredPayments_RemovesThem()
     {
@@ -102,6 +121,10 @@ public sealed class AdminEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, status.StatusCode);
     }
 
+    /// <summary>
+    /// The admin list shows how many requests arrived and how many were actually executed: the numbers that prove
+    /// "sent twice, paid once".
+    /// </summary>
     [Fact]
     public async Task ListPayments_StoredPayment_ReturnsLedgerFields()
     {
@@ -116,6 +139,9 @@ public sealed class AdminEndpointsTests : IDisposable
         Assert.Equal(1, (int?)payment["executions"]);
     }
 
+    /// <summary>
+    /// The liveness probe needs no token.
+    /// </summary>
     [Fact]
     public async Task HealthLive_NoToken_ReturnsOk()
     {

@@ -7,12 +7,21 @@ using Serilog.Formatting.Compact;
 
 namespace PaymentInstructions.Presentation.Api;
 
+/// <summary>
+/// Entry point of the Payment Instruction Service: one process that hosts the status and review API, the Kafka
+/// consumer and all the background jobs.
+/// </summary>
 public sealed class Program
 {
+    /// <summary>Never instantiated; private so nothing can. The class is public so the tests' <c>WebApplicationFactory&lt;Program&gt;</c> can find it.</summary>
     private Program()
     {
     }
 
+    /// <summary>
+    /// Starts the service. A bootstrap logger is set up first so even a startup failure (for example Vault
+    /// unreachable) is logged as JSON before the process stops.
+    /// </summary>
     public static async Task Main(string[] args)
     {
         Log.Logger = new LoggerConfiguration().WriteTo.Console(new RenderedCompactJsonFormatter()).CreateBootstrapLogger();
@@ -33,6 +42,14 @@ public sealed class Program
         }
     }
 
+    /// <summary>
+    /// Builds the app: secrets from Vault, logging, services, security, tracing, then the middleware and endpoints.
+    /// </summary>
+    /// <remarks>
+    /// Middleware order matters: request logging first (so every request is logged, including failures), then the
+    /// exception handler (turns crashes into a 500 problem response), then authentication (who are you?) before
+    /// authorization (are you allowed?). <c>/metrics</c> is mapped without a policy, for Prometheus to scrape.
+    /// </remarks>
     public static async Task<WebApplication> BuildAsync(string[] args)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);

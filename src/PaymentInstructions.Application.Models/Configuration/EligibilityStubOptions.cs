@@ -5,8 +5,10 @@ public sealed record EligibilityStubOptions
 {
     public const string SectionName = "EligibilityStub";
 
+    /// <summary>Annuities the stub reports as suspended (NotEligible), so the activation is rejected.</summary>
     public IReadOnlyList<string> SuspendedAnnuityIds { get; init; } = ["ANN-200001"];
 
+    /// <summary>Annuities the stub reports as not found, so the activation is rejected.</summary>
     public IReadOnlyList<string> UnknownAnnuityIds { get; init; } = ["ANN-404404"];
 
     /// <summary>Simulates the annuity domain being down, to demonstrate the inbox retry.</summary>

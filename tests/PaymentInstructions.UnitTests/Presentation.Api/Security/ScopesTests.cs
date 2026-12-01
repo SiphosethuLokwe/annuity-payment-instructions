@@ -2,6 +2,11 @@ using PaymentInstructions.Presentation.Api.Security;
 
 namespace PaymentInstructions.UnitTests.Presentation.Api.Security;
 
+/// <summary>
+/// Unit tests for the API's scope check: a scope must match a whole word in the space-separated claim, so
+/// <c>payment-instructions.readwrite</c> doesn't count as <c>payment-instructions.read</c>, and a missing claim means
+/// no scope.
+/// </summary>
 public sealed class ScopesTests
 {
     [Theory]

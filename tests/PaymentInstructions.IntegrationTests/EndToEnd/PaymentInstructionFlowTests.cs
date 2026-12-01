@@ -24,6 +24,15 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
 {
     private const string Topic = "annuities.activated.v1";
 
+    /// <summary>
+    /// The brief's P-12345 scenario. The mock takes the payment and then holds the response past our timeout. The
+    /// instruction must go to Unknown, reconciliation must ask and find it paid, and it must end Succeeded with
+    /// <b>one</b> request and <b>one</b> payment at the Payment Service: no blind resend.
+    /// </summary>
+    /// <remarks>
+    /// Also checks the full audit history (Pending, Submitting, Unknown, Succeeded) and that the four status events
+    /// are published in version order.
+    /// </remarks>
     [Fact]
     public async Task P12345_ProcessedButTimedOut_IsCheckedNotResentAndEndsSucceededWithExactlyOnePayment()
     {
@@ -56,6 +65,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal([1, 2, 3, 4], host.Publisher.Published.Select(e => JsonElement.Parse(e.Payload).GetProperty("statusVersion").GetInt32()));
     }
 
+    /// <summary>
+    /// The same activation arriving again, both as a Kafka redelivery (same offset) and as a republish (new offset,
+    /// same event id), is recognised as a duplicate: one instruction.
+    /// </summary>
     [Fact]
     public async Task SameActivationConsumedTwice_CreatesOneInstruction()
     {
@@ -74,6 +87,11 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal("Pending", (await SingleInstructionAsync(host)).Status);
     }
 
+    /// <summary>
+    /// The other side of P-12345: the request timed out and the Payment Service never processed it. Reconciliation
+    /// gets a 404, puts it back to Pending, and it is resent with the same reference and paid once (2 attempts, 1
+    /// execution).
+    /// </summary>
     [Fact]
     public async Task TimedOutAndNeverReceived_IsResentWithTheSameReferenceAndPaidOnce()
     {
@@ -99,6 +117,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal(1, payment.GetProperty("executions").GetInt32());
     }
 
+    /// <summary>
+    /// With the Payment Service returning 503 every time, retries stop at the attempt limit (3 here) and the
+    /// instruction goes to ManualReview. Proves there is no endless retry loop, and nothing was paid.
+    /// </summary>
     [Fact]
     public async Task PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview()
     {
@@ -126,6 +148,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal(0, attempts.GetProperty("executions").GetInt32());
     }
 
+    /// <summary>
+    /// An activation for a suspended annuity (ANN-200001 in the stub eligibility service) is rejected: it moves out
+    /// of the inbox into the rejected table and a rejection event is published so the sender can find out.
+    /// </summary>
     [Fact]
     public async Task SuspendedAnnuity_IsRejectedAndTheRejectionIsPublished()
     {
@@ -148,6 +174,9 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         Assert.Equal("ANN-200001", rejected.AnnuityId);
     }
 
+    /// <summary>
+    /// An <c>AnnuityActivated</c> v1 event as JSON, with a new event id each call.
+    /// </summary>
     private static string Activation(string annuityId = "ANN-100245") => JsonSerializer.Serialize(new
     {
         eventId = Guid.NewGuid(),
@@ -162,6 +191,9 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         bankAccountId = "BA-4598",
     });
 
+    /// <summary>
+    /// Does what the Kafka consumer does for one message: saves it to the inbox. Returns Saved or Duplicate.
+    /// </summary>
     private static async Task<StoreActivationResult> ConsumeAsync(EndToEndHost host, long offset, string payload)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
@@ -170,6 +202,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
             CancellationToken.None);
     }
 
+    /// <summary>
+    /// Runs one job step (for example "submit due instructions") once, in its own DI scope, as the background worker
+    /// would.
+    /// </summary>
     private static async Task RunAsync<THandler>(EndToEndHost host, Func<THandler, Task> step)
         where THandler : notnull
     {
@@ -177,6 +213,10 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         await step(scope.ServiceProvider.GetRequiredService<THandler>());
     }
 
+    /// <summary>
+    /// The one instruction for ANN-100245, read through the same read store the status API uses. Fails if there isn't
+    /// exactly one.
+    /// </summary>
     private static async Task<PaymentInstructionView> SingleInstructionAsync(EndToEndHost host)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
@@ -185,6 +225,9 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
         return Assert.Single(views);
     }
 
+    /// <summary>
+    /// The instruction's audit history, oldest first.
+    /// </summary>
     private static async Task<IReadOnlyList<StatusHistoryEntry>> HistoryAsync(EndToEndHost host, Guid id)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();

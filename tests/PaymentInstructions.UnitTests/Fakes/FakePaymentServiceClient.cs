@@ -3,19 +3,37 @@ using PaymentInstructions.Domain.Models;
 
 namespace PaymentInstructions.UnitTests.Fakes;
 
+/// <summary>
+/// Stands in for the Payment Service. Tests queue the outcome of each call and check what was sent.
+/// </summary>
 internal sealed class FakePaymentServiceClient : IPaymentServiceClient
 {
+    /// <summary>
+    /// The answers to the next submissions, in order. A submission with nothing queued fails the test.
+    /// </summary>
     public Queue<SubmissionOutcome> SubmitOutcomes { get; } = new();
 
+    /// <summary>
+    /// The answers to the next status checks, in order.
+    /// </summary>
     public Queue<StatusLookup> StatusOutcomes { get; } = new();
 
+    /// <summary>
+    /// Every submission sent, so a test can prove something was or wasn't sent.
+    /// </summary>
     public List<PaymentSubmission> Submissions { get; } = [];
 
+    /// <summary>
+    /// Every reference whose status was asked for.
+    /// </summary>
     public List<string> StatusQueries { get; } = [];
 
     /// <summary>Runs as each submission arrives, e.g. to let time pass or to look at the instruction's state.</summary>
     public Action<PaymentSubmission>? OnSubmit { get; set; }
 
+    /// <summary>
+    /// Records the submission, runs <see cref="OnSubmit"/>, and returns the next queued outcome.
+    /// </summary>
     public Task<SubmissionOutcome> SubmitAsync(PaymentSubmission submission, CancellationToken cancellationToken)
     {
         Submissions.Add(submission);
@@ -23,6 +41,9 @@ internal sealed class FakePaymentServiceClient : IPaymentServiceClient
         return Task.FromResult(SubmitOutcomes.Dequeue());
     }
 
+    /// <summary>
+    /// Records the query and returns the next queued status answer.
+    /// </summary>
     public Task<StatusLookup> GetStatusAsync(string reference, CancellationToken cancellationToken)
     {
         StatusQueries.Add(reference);

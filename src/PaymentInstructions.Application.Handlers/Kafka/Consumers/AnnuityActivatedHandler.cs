@@ -14,6 +14,10 @@ namespace PaymentInstructions.Application.Handlers.Kafka.Consumers;
 /// Called by the Kafka consumer for every message. It only saves; validation happens later in the
 /// instruction creator, so this step almost never fails and never blocks the partition.
 /// </summary>
+/// <remarks>
+/// Job 1, the inbox. The caller (<c>ActivationConsumerWorker</c>) stores the Kafka offset only after this returns,
+/// so a crash before the save means Kafka delivers the message again; it is never lost.
+/// </remarks>
 public sealed class AnnuityActivatedHandler(
     IInboxRepository inbox,
     IPaymentInstructionsUnitOfWork unitOfWork,
@@ -21,6 +25,13 @@ public sealed class AnnuityActivatedHandler(
     IPaymentInstructionMetrics metrics,
     ILogger<AnnuityActivatedHandler> logger)
 {
+    /// <summary>
+    /// Saves the message to the inbox as Received, or recognises it as already received and does nothing.
+    /// </summary>
+    /// <remarks>
+    /// Returns <see cref="StoreActivationResult.Duplicate"/> for a redelivery; that is normal, not an error, and the
+    /// offset is still stored. Any other failure (database down) throws, and the consumer retries the same message.
+    /// </remarks>
     public async Task<StoreActivationResult> SaveToInboxAsync(ConsumedMessage message, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -64,6 +75,7 @@ public sealed class AnnuityActivatedHandler(
     /// </summary>
     private async Task<bool> TrySaveAsync(InboxMessage inboxMessage, CancellationToken cancellationToken)
     {
+        // A rejected message has left the inbox, so the inbox's unique indexes can't catch its redelivery: check here.
         if (await inbox.IsAlreadyRejectedAsync(inboxMessage, cancellationToken))
         {
             return false;
@@ -77,6 +89,8 @@ public sealed class AnnuityActivatedHandler(
         }
         catch (DuplicateKeyException)
         {
+            // Same eventId or same topic/partition/offset already in the inbox. Forget the failed insert so the
+            // DbContext doesn't try it again.
             unitOfWork.DiscardChanges();
             return false;
         }

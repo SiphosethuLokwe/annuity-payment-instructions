@@ -9,6 +9,13 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Gateway.Tests.Support;
 
+/// <summary>
+/// Runs the real gateway in memory (<c>WebApplicationFactory</c>) for tests.
+/// </summary>
+/// <remarks>
+/// Points YARP at the <see cref="StubBackend"/>, sets the rate limit, captures logs, and swaps Keycloak for a local
+/// test signing key so tests can mint their own tokens without a running Keycloak.
+/// </remarks>
 public sealed class GatewayFactory(string backendAddress, int permitLimit = 100) : WebApplicationFactory<Program>
 {
     public const string DestinationAddressKey = "ReverseProxy:Clusters:payment-instructions:Destinations:primary:Address";
@@ -30,6 +37,9 @@ public sealed class GatewayFactory(string backendAddress, int permitLimit = 100)
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, UseTestSigningKey));
     }
 
+    /// <summary>
+    /// Makes the JWT check trust <see cref="TestTokens"/> instead of downloading keys from Keycloak.
+    /// </summary>
     private static void UseTestSigningKey(JwtBearerOptions options)
     {
         OpenIdConnectConfiguration configuration = new() { Issuer = TestTokens.Issuer };

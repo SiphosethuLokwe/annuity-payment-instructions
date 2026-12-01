@@ -9,6 +9,14 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>PublishOutboxHandler</c>, the job that sends saved outbox events to Kafka.
+/// </summary>
+/// <remarks>
+/// Only one copy of the service publishes at a time (the lock); events go out oldest first; if one fails to send, it
+/// stops there so later events don't overtake it. It also reports how old the oldest unsent event is, which an alert
+/// watches.
+/// </remarks>
 public sealed class PublishOutboxHandlerTests
 {
     private readonly Mock<IOutboxStore> _store = new();
@@ -17,11 +25,18 @@ public sealed class PublishOutboxHandlerTests
     private readonly FakeTimeProvider _time = new(TestData.Now);
     private readonly FakeUnitOfWork _unitOfWork = new(new FakePaymentInstructionRepository(), new FakeInboxRepository());
 
+    /// <summary>
+    /// By default the publisher lock is free.
+    /// </summary>
     public PublishOutboxHandlerTests()
     {
         _store.Setup(s => s.TryTakePublisherLockAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
     }
 
+    /// <summary>
+    /// If another copy holds the publisher lock, this one sends nothing. Two publishers at once could send events out
+    /// of order.
+    /// </summary>
     [Fact]
     public async Task PublishPendingAsync_AnotherReplicaIsPublishing_PublishesNothingSoOrderIsKept()
     {
@@ -35,6 +50,10 @@ public sealed class PublishOutboxHandlerTests
         _publisher.Verify(p => p.PublishAsync(It.IsAny<OutboxEnvelope>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// The lock belongs to a transaction, so the publishing must happen inside that same transaction or the lock
+    /// would be gone.
+    /// </summary>
     [Fact]
     public async Task PublishPendingAsync_LockTaken_PublishesInsideOneTransactionThatHoldsIt()
     {
@@ -66,6 +85,10 @@ public sealed class PublishOutboxHandlerTests
         Assert.Equal(2, _metrics.Count("outbox_published"));
     }
 
+    /// <summary>
+    /// When one send fails, its error is recorded and the run stops, so the next event can't be delivered before the
+    /// one that failed.
+    /// </summary>
     [Fact]
     public async Task PublishPendingAsync_PublishFails_RecordsTheErrorAndStopsSoOrderIsKept()
     {
@@ -82,6 +105,9 @@ public sealed class PublishOutboxHandlerTests
         Assert.Equal(1, _metrics.Count("outbox_failure"));
     }
 
+    /// <summary>
+    /// Reports how long the oldest unsent event has been waiting: a growing number means Kafka is unreachable.
+    /// </summary>
     [Fact]
     public async Task PublishPendingAsync_Always_ReportsTheAgeOfTheOldestUnsentRow()
     {
@@ -104,9 +130,15 @@ public sealed class PublishOutboxHandlerTests
         Assert.Equal(0, _metrics.OutboxOldestUnpublishedAge);
     }
 
+    /// <summary>
+    /// Builds the handler with the mocked store and publisher and a fixed clock.
+    /// </summary>
     private PublishOutboxHandler Handler() =>
         new(_store.Object, _publisher.Object, _unitOfWork, TestData.Processing(), _time, _metrics, NullLogger<PublishOutboxHandler>.Instance);
 
+    /// <summary>
+    /// An outbox event with the given id.
+    /// </summary>
     private static OutboxEnvelope Envelope(long id) => new()
     {
         Id = id,

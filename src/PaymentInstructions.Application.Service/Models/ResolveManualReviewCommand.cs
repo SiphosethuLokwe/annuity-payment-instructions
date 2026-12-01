@@ -1,5 +1,6 @@
 namespace PaymentInstructions.Application.Service.Models;
 
+/// <summary>An operator's decision about one instruction in ManualReview, built by the review endpoint.</summary>
 public sealed record ResolveManualReviewCommand
 {
     public required Guid InstructionId { get; init; }

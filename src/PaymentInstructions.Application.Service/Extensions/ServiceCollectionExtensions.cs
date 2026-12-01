@@ -9,8 +9,16 @@ using PaymentInstructions.Application.Validators.V1;
 
 namespace PaymentInstructions.Application.Service.Extensions;
 
+/// <summary>Registers the application layer. Called once at startup by the API's dependency registration.</summary>
 public static class ServiceCollectionExtensions
 {
+    /// <summary>
+    /// Binds and checks the settings, and registers the validator, the backoff and the job handlers.
+    /// </summary>
+    /// <remarks>
+    /// <c>ValidateOnStart</c> makes a bad setting stop the app at startup, rather than fail at 3 a.m. on first use.
+    /// Handlers are scoped: each job run gets fresh ones, with a fresh DbContext.
+    /// </remarks>
     public static IServiceCollection AddApplicationServices(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<ProcessingOptions>().Bind(configuration.GetSection(ProcessingOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();

@@ -4,12 +4,23 @@ using PaymentInstructions.Domain.Entities.Exceptions;
 
 namespace PaymentInstructions.UnitTests.Domain.Entities;
 
+/// <summary>
+/// Unit tests for the <see cref="PaymentInstruction"/> entity: the state machine.
+/// </summary>
+/// <remarks>
+/// Each status change is allowed only from the right statuses (others throw), changes the version and records a
+/// transition for the audit and the event. Covers creation rules, claim and lease, every outcome, the attempt limits
+/// that lead to ManualReview, the operator decisions, and the full timeout story.
+/// </remarks>
 public sealed class PaymentInstructionTests
 {
     private const string Actor = "test";
     private const int MaxSubmissionAttempts = 3;
     private const int MaxReconciliationAttempts = 2;
     private static readonly DateTime Now = new(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc);
+    /// <summary>
+    /// The submission lease used in these tests: 30 s.
+    /// </summary>
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
 
     [Fact]
@@ -224,6 +235,10 @@ public sealed class PaymentInstructionTests
         Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
     }
 
+    /// <summary>
+    /// An inconclusive check is not a status change, so the version doesn't move and no transition (audit row or
+    /// event) is recorded.
+    /// </summary>
     [Fact]
     public void MarkReconciliationInconclusive_AttemptsLeft_StaysUnknownWithoutNewVersion()
     {
@@ -265,6 +280,9 @@ public sealed class PaymentInstructionTests
         Assert.Equal(Now, check.CheckedAtUtc);
     }
 
+    /// <summary>
+    /// The last check, the one that sends it to ManualReview, is recorded too, so the history of checks is complete.
+    /// </summary>
     [Fact]
     public void MarkReconciliationInconclusive_AttemptsExhausted_RecordsEveryCheckIncludingTheLast()
     {
@@ -277,6 +295,9 @@ public sealed class PaymentInstructionTests
         Assert.Equal(["HTTP_503", "TIMEOUT"], instruction.RecordedChecks.Select(c => c.OutcomeCode));
     }
 
+    /// <summary>
+    /// After a save the recorded checks are cleared, so the next save doesn't write them again.
+    /// </summary>
     [Fact]
     public void ClearRecordedChecks_AfterASave_ForgetsTheChecks()
     {
@@ -288,6 +309,10 @@ public sealed class PaymentInstructionTests
         Assert.Empty(instruction.RecordedChecks);
     }
 
+    /// <summary>
+    /// Renewing the lease just before the call resets it to now + 30 s without a status change, version change or
+    /// audit row.
+    /// </summary>
     [Fact]
     public void RenewLease_Submitting_ExtendsTheLeaseFromNowWithoutAStatusChange()
     {
@@ -310,6 +335,10 @@ public sealed class PaymentInstructionTests
         Assert.Throws<InvalidStatusTransitionException>(() => instruction.RenewLease(Now, Lease));
     }
 
+    /// <summary>
+    /// An operator's Resend keeps the same reference (so the same idempotency key) and resets the attempt counts, so
+    /// the normal limits apply again.
+    /// </summary>
     [Fact]
     public void ResendAfterReview_InManualReview_ReturnsToPendingWithTheSameReferenceAndFreshAttempts()
     {
@@ -376,6 +405,10 @@ public sealed class PaymentInstructionTests
         Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
     }
 
+    /// <summary>
+    /// The P-12345 story at the entity level: Pending, Submitting, Unknown, Succeeded, each recorded in order with
+    /// versions 1 to 4.
+    /// </summary>
     [Fact]
     public void Transitions_FullTimeoutScenario_RecordsEveryChangeInOrderWithRisingVersions()
     {
@@ -393,6 +426,10 @@ public sealed class PaymentInstructionTests
         Assert.Equal([1, 2, 3, 4], versions);
     }
 
+    /// <summary>
+    /// After a save the recorded transitions are cleared, so the next save doesn't write the same audit rows and
+    /// events again.
+    /// </summary>
     [Fact]
     public void ClearRecordedTransitions_AfterSave_EmptiesTheList()
     {
@@ -403,6 +440,10 @@ public sealed class PaymentInstructionTests
         Assert.Empty(instruction.RecordedTransitions);
     }
 
+    /// <summary>
+    /// After review, an instruction that ran out of submission attempts can be sent again straight away; it doesn't
+    /// go back to ManualReview immediately.
+    /// </summary>
     [Fact]
     public void ResendAfterReview_ReachedReviewBecauseSubmissionsRanOut_ResetsAttemptsAndIsDueNow()
     {
@@ -428,6 +469,9 @@ public sealed class PaymentInstructionTests
         Assert.Equal(7, (byte)PaymentInstructionStatus.Cancelled);
     }
 
+    /// <summary>
+    /// A new Pending P-12345 instruction; tests change the amount, payment day or reference to test one rule.
+    /// </summary>
     private static PaymentInstruction NewInstruction(decimal amount = 18500.00m, int paymentDay = 25, string reference = "P-12345") =>
         PaymentInstruction.Create(
             new NewPaymentInstruction
@@ -446,6 +490,9 @@ public sealed class PaymentInstructionTests
             Now,
             Actor);
 
+    /// <summary>
+    /// An instruction claimed for submission, with a 30 s lease.
+    /// </summary>
     private static PaymentInstruction Submitting()
     {
         PaymentInstruction instruction = NewInstruction();
@@ -453,6 +500,9 @@ public sealed class PaymentInstructionTests
         return instruction;
     }
 
+    /// <summary>
+    /// An instruction whose submission timed out.
+    /// </summary>
     private static PaymentInstruction Unknown()
     {
         PaymentInstruction instruction = Submitting();
@@ -460,6 +510,9 @@ public sealed class PaymentInstructionTests
         return instruction;
     }
 
+    /// <summary>
+    /// An instruction that reached ManualReview after the maximum number of inconclusive status checks.
+    /// </summary>
     private static PaymentInstruction InManualReview()
     {
         PaymentInstruction instruction = Unknown();

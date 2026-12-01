@@ -6,6 +6,13 @@ using PaymentInstructions.Domain.Models;
 
 namespace PaymentInstructions.UnitTests.Application.Thirdparty.EligibilityApi.Clients;
 
+/// <summary>
+/// Unit tests for the stub eligibility service that stands in for the annuity system.
+/// </summary>
+/// <remarks>
+/// Configured annuity ids give each outcome: ANN-200001 suspended (not eligible), ANN-404404 unknown, ANN-503503 an
+/// outage; any other id is eligible. Demos and tests use these to trigger each path.
+/// </remarks>
 public sealed class StubAnnuityEligibilityServiceTests
 {
     private readonly StubAnnuityEligibilityService _service = new(

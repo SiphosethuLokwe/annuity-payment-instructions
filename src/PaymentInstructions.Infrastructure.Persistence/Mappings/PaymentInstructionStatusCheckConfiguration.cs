@@ -5,8 +5,13 @@ using PaymentInstructions.Infrastructure.Persistence.Constants;
 
 namespace PaymentInstructions.Infrastructure.Persistence.Mappings;
 
+/// <summary>
+/// How <c>PaymentInstructionStatusCheck</c> maps to its table: one row per inconclusive status check, so you can see
+/// every attempt (and why it failed) that led to ManualReview. A check doesn't change the status, so it has no audit row.
+/// </summary>
 internal sealed class PaymentInstructionStatusCheckConfiguration : IEntityTypeConfiguration<PaymentInstructionStatusCheck>
 {
+    /// <summary>Called by EF Core when it builds the model.</summary>
     public void Configure(EntityTypeBuilder<PaymentInstructionStatusCheck> builder)
     {
         builder.ToTable(TableNames.PaymentInstructionStatusCheck);

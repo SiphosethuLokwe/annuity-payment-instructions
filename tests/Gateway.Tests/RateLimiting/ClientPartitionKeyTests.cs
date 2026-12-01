@@ -5,6 +5,14 @@ using Microsoft.AspNetCore.Http;
 
 namespace Gateway.Tests.RateLimiting;
 
+/// <summary>
+/// Unit tests for <see cref="ClientPartitionKey"/>: how the gateway decides whose "bucket" a request counts against
+/// for rate limiting.
+/// </summary>
+/// <remarks>
+/// Order of preference: the <c>azp</c> claim (the Keycloak client that asked for the token), then <c>client_id</c>,
+/// then the caller's IP address. Limiting per client means one noisy system can't use up the limit for everyone else.
+/// </remarks>
 public sealed class ClientPartitionKeyTests
 {
     [Fact]
@@ -32,6 +40,10 @@ public sealed class ClientPartitionKeyTests
         Assert.Equal("ip:10.1.2.3", ClientPartitionKey.Resolve(context));
     }
 
+    /// <summary>
+    /// Guards the edge case where there is no client and no IP: it must still return a key (all such requests share
+    /// "ip:unknown") rather than throw.
+    /// </summary>
     [Fact]
     public void Resolve_NoClaimsAndNoRemoteIp_UsesUnknownPartition()
     {
@@ -40,6 +52,10 @@ public sealed class ClientPartitionKeyTests
         Assert.Equal("ip:unknown", ClientPartitionKey.Resolve(context));
     }
 
+    /// <summary>
+    /// Builds a fake HTTP request whose signed-in user carries the given claims, as if the token had already been
+    /// validated.
+    /// </summary>
     private static DefaultHttpContext ContextWith(params Claim[] claims) =>
         new() { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
 }

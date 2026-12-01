@@ -9,6 +9,15 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>ReconcileInstructionsHandler</c>, the job that asks the Payment Service what happened to
+/// instructions in Unknown (or stuck in Submitting with an expired lease).
+/// </summary>
+/// <remarks>
+/// Answers map to: paid, so Succeeded; failed, so Failed; 404 never received, so back to Pending to resend with the
+/// same reference; no clear answer, so stay Unknown and ask again later, and after the limit a person decides
+/// (ManualReview). It never resends without asking first.
+/// </remarks>
 public sealed class ReconcileInstructionsHandlerTests
 {
     private readonly FakeInboxRepository _inbox = new();
@@ -18,11 +27,17 @@ public sealed class ReconcileInstructionsHandlerTests
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
+    /// <summary>
+    /// Wires a fake unit of work to the fake repositories.
+    /// </summary>
     public ReconcileInstructionsHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
     }
 
+    /// <summary>
+    /// The P-12345 recovery: the status check says paid, so it becomes Succeeded and nothing is sent again.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_PaymentServiceSaysPaid_MarksSucceededWithoutResending()
     {
@@ -39,6 +54,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.Succeeded}"));
     }
 
+    /// <summary>
+    /// "Paid" without a payment id isn't trusted as proof; it stays Unknown and is checked again.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_PaidWithoutAPaymentId_StaysUnknownAndIsCheckedAgain()
     {
@@ -65,6 +83,10 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(PaymentInstructionStatus.Failed, instruction.Status);
     }
 
+    /// <summary>
+    /// A 404 means the Payment Service never got it, so a resend is safe, with the same reference and therefore the
+    /// same idempotency key.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_NeverReceived_ReturnsToPendingForAResendWithTheSameReference()
     {
@@ -78,6 +100,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.NotReceived}"));
     }
 
+    /// <summary>
+    /// No clear answer (for example a 503 on the status check): it stays Unknown and the next check waits longer.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_Inconclusive_StaysUnknownAndBacksOff()
     {
@@ -94,6 +119,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal("HTTP_503", check.OutcomeCode);
     }
 
+    /// <summary>
+    /// After the maximum number of checks, a person decides; the system doesn't guess.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_InconclusivePastTheLimit_GoesToManualReview()
     {
@@ -112,6 +140,10 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"manual_review:{MetricOutcomes.StageReconciliation}"));
     }
 
+    /// <summary>
+    /// A worker crashed mid-send (lease expired while Submitting). It may or may not have sent, so it is treated as
+    /// Unknown and checked, not resent.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_SubmittingWithExpiredLease_TreatsItAsUnknownAndChecks()
     {
@@ -128,6 +160,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.LeaseExpired}"));
     }
 
+    /// <summary>
+    /// A Submitting instruction whose lease is still valid is being worked on right now and must not be touched.
+    /// </summary>
     [Fact]
     public async Task ReconcileDueAsync_SubmittingWithLiveLease_IsLeftAlone()
     {
@@ -141,6 +176,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(PaymentInstructionStatus.Submitting, instruction.Status);
     }
 
+    /// <summary>
+    /// Adds an instruction that timed out on submission (Unknown, check due now).
+    /// </summary>
     private PaymentInstruction Unknown()
     {
         PaymentInstruction instruction = TestData.Instruction();
@@ -150,6 +188,9 @@ public sealed class ReconcileInstructionsHandlerTests
         return instruction;
     }
 
+    /// <summary>
+    /// Builds the handler with the fakes and the given check limit.
+    /// </summary>
     private ReconcileInstructionsHandler Handler(int maxReconciliationAttempts = 10) =>
         new(
             _instructions,

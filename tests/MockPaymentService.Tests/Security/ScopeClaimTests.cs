@@ -3,6 +3,10 @@ using MockPaymentService.Security;
 
 namespace MockPaymentService.Tests.Security;
 
+/// <summary>
+/// Unit tests for the mock's scope check: a scope matches only as a whole word in the space-separated <c>scope</c>
+/// claim, so <c>payments.submit.extra</c> doesn't count as <c>payments.submit</c>.
+/// </summary>
 public sealed class ScopeClaimTests
 {
     [Theory]

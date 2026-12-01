@@ -8,9 +8,17 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>
+/// Tests for <see cref="OutboxStore"/>: reading unsent events in order, the single-publisher lock, and recording
+/// failed sends.
+/// </summary>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class OutboxStoreTests(SqlServerFixture sql)
 {
+    /// <summary>
+    /// Events are sent oldest first and a sent event is never read again, so consumers get each instruction's status
+    /// changes in order.
+    /// </summary>
     [Fact]
     public async Task ReadUnpublishedAsync_ReturnsOnlyUnsentRowsOldestFirst()
     {
@@ -31,6 +39,10 @@ public sealed class OutboxStoreTests(SqlServerFixture sql)
         Assert.Equal([all[1].Id], remaining.Select(e => e.Id));
     }
 
+    /// <summary>
+    /// Only one copy of the service can publish at a time (<c>sp_getapplock</c>). A second one is refused while the
+    /// first holds the lock and can take it once the first commits. This keeps events in order across several copies.
+    /// </summary>
     [Fact]
     public async Task TryTakePublisherLockAsync_AnotherTransactionHoldsIt_IsRefusedUntilThatOneCommits()
     {
@@ -57,6 +69,9 @@ public sealed class OutboxStoreTests(SqlServerFixture sql)
         Assert.True(secondTookAfterCommit);
     }
 
+    /// <summary>
+    /// A failed send stays unsent, with the attempt counted and the error kept, so it is retried and visible.
+    /// </summary>
     [Fact]
     public async Task RecordPublishFailureAsync_CountsTheAttemptAndKeepsTheError()
     {

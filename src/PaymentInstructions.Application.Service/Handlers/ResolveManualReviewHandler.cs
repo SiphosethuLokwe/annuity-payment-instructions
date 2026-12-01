@@ -14,6 +14,10 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// gets its audit row (with the operator as actor and their reason) and its status event like any other.
 /// RowVersion makes a decision on a row another process changed meanwhile fail instead of overwriting it.
 /// </summary>
+/// <remarks>
+/// Called by the review endpoint (<c>POST .../review</c> in <c>ManualReviewEndpoints</c>), which has already checked
+/// the request and the caller's scope.
+/// </remarks>
 public sealed class ResolveManualReviewHandler(
     IPaymentInstructionRepository instructions,
     IPaymentInstructionsUnitOfWork unitOfWork,
@@ -21,6 +25,10 @@ public sealed class ResolveManualReviewHandler(
     IPaymentInstructionMetrics metrics,
     ILogger<ResolveManualReviewHandler> logger)
 {
+    /// <summary>
+    /// Loads the instruction, applies the decision and saves. The result tells the endpoint which HTTP answer to give
+    /// (200, 404, or 409 for "not in ManualReview" and "changed meanwhile").
+    /// </summary>
     public async Task<ManualReviewResult> ResolveAsync(ResolveManualReviewCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -61,6 +69,10 @@ public sealed class ResolveManualReviewHandler(
         return ManualReviewResult.Resolved;
     }
 
+    /// <summary>
+    /// Calls the matching state-machine method. Each one throws <c>InvalidStatusTransitionException</c> if the
+    /// instruction isn't in ManualReview, which <see cref="ResolveAsync"/> turns into a refusal.
+    /// </summary>
     private static void Apply(PaymentInstruction instruction, ResolveManualReviewCommand command, DateTime nowUtc)
     {
         switch (command.Decision)
@@ -79,6 +91,7 @@ public sealed class ResolveManualReviewHandler(
         }
     }
 
+    /// <summary>The decision as a metric label (resend, mark_succeeded, cancel).</summary>
     private static string MetricDecision(ReviewDecision decision) => decision switch
     {
         ReviewDecision.Resend => MetricOutcomes.DecisionResend,

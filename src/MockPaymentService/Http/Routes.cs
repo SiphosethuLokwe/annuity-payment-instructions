@@ -1,5 +1,6 @@
 namespace MockPaymentService.Http;
 
+/// <summary>The mock's URLs: the two payment endpoints, the test controls under /admin, and the health check.</summary>
 internal static class Routes
 {
     public const string Payments = "/payments";

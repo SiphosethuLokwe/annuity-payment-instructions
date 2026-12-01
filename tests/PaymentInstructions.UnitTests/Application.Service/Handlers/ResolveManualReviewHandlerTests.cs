@@ -10,6 +10,14 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>ResolveManualReviewHandler</c>: an operator's decision on an instruction in ManualReview
+/// (Resend, MarkSucceeded or Cancel).
+/// </summary>
+/// <remarks>
+/// Each decision is saved with the operator and reason. Not found and "not in ManualReview" are refused, and if the
+/// row changed while the operator was deciding, the conflict is reported and nothing is saved.
+/// </remarks>
 public sealed class ResolveManualReviewHandlerTests
 {
     private const string Operator = "operator:operations-console";
@@ -20,6 +28,9 @@ public sealed class ResolveManualReviewHandlerTests
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
+    /// <summary>
+    /// Wires a fake unit of work to the fake repositories.
+    /// </summary>
     public ResolveManualReviewHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
@@ -82,6 +93,10 @@ public sealed class ResolveManualReviewHandlerTests
         Assert.Equal(1, _metrics.Count($"review:{MetricOutcomes.DecisionResend}:{MetricOutcomes.Refused}"));
     }
 
+    /// <summary>
+    /// If something else changed the instruction while the operator was deciding (row version mismatch), the decision
+    /// is not applied and the caller is told, so two decisions can't overwrite each other.
+    /// </summary>
     [Fact]
     public async Task ResolveAsync_RowChangedWhileDeciding_ReportsTheConflict()
     {
@@ -95,6 +110,9 @@ public sealed class ResolveManualReviewHandlerTests
         Assert.Equal(1, _metrics.Count($"review:{MetricOutcomes.DecisionCancel}:{MetricOutcomes.Conflict}"));
     }
 
+    /// <summary>
+    /// Adds an instruction that reached ManualReview after running out of submission attempts.
+    /// </summary>
     private PaymentInstruction InManualReview()
     {
         PaymentInstruction instruction = TestData.Instruction();
@@ -105,6 +123,9 @@ public sealed class ResolveManualReviewHandlerTests
         return instruction;
     }
 
+    /// <summary>
+    /// A review command for the instruction with the given decision, made by the test operator.
+    /// </summary>
     private static ResolveManualReviewCommand Command(PaymentInstruction instruction, ReviewDecision decision, string? externalPaymentId = null) => new()
     {
         InstructionId = instruction.Id,
@@ -114,6 +135,9 @@ public sealed class ResolveManualReviewHandlerTests
         Actor = Operator,
     };
 
+    /// <summary>
+    /// Builds the handler with the fakes and a fixed clock.
+    /// </summary>
     private ResolveManualReviewHandler Handler() =>
         new(_instructions, _unitOfWork, _time, _metrics, NullLogger<ResolveManualReviewHandler>.Instance);
 }

@@ -13,6 +13,9 @@ namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Reposi
 [Collection(SqlServerTestGroup.Name)]
 public sealed class InboxRepositoryTests(SqlServerFixture sql)
 {
+    /// <summary>
+    /// The unique index on <c>EventId</c> catches an event the producer published twice.
+    /// </summary>
     [Fact]
     public async Task Add_SameEventIdTwice_SecondSaveIsRefusedAsADuplicate()
     {
@@ -26,6 +29,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         Assert.Equal(1, await db.InboxMessages.CountAsync());
     }
 
+    /// <summary>
+    /// The unique index on topic, partition and offset catches a Kafka redelivery, even when the message is so broken
+    /// it has no event id.
+    /// </summary>
     [Fact]
     public async Task Add_SameOffsetRedelivered_IsRefusedEvenWithoutAnEventId()
     {
@@ -36,6 +43,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
             () => SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now, null)));
     }
 
+    /// <summary>
+    /// Two different broken messages (no event id) are both kept: the event-id index is filtered to non-null ids, so
+    /// missing ids don't clash.
+    /// </summary>
     [Fact]
     public async Task Add_TwoMalformedMessagesAtDifferentOffsets_BothSaved()
     {
@@ -98,6 +109,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         Assert.False(otherOffset);
     }
 
+    /// <summary>
+    /// Two workers claiming at the same moment split the messages between them with no overlap (<c>UPDLOCK,
+    /// READPAST</c>): each message is processed by one worker only.
+    /// </summary>
     [Fact]
     public async Task LockDueAsync_TwoCreatorsClaimTogether_NeverGetTheSameMessage()
     {
@@ -119,6 +134,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         Assert.Equal(10, claims[0].Count + claims[1].Count);
     }
 
+    /// <summary>
+    /// After a claim, the message is hidden until the claim time (30 s) passes, then it is due again. This is what
+    /// <c>Defer</c> does, and how a message held by a crashed worker is picked up again.
+    /// </summary>
     [Fact]
     public async Task LockDueAsync_AlreadyClaimed_IsNotHandedOutAgainUntilTheClaimExpires()
     {
@@ -135,6 +154,9 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         Assert.Single(afterExpiry);
     }
 
+    /// <summary>
+    /// Adds one message to the inbox and saves it through the real unit of work.
+    /// </summary>
     private static async Task SaveAsync(string connectionString, InboxMessage message)
     {
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
@@ -142,6 +164,9 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         await new PaymentInstructionsUnitOfWork(db).SaveChangesAsync(CancellationToken.None);
     }
 
+    /// <summary>
+    /// Saves a message, then moves it to the rejected table, as the instruction creator does with a bad payload.
+    /// </summary>
     private static async Task RejectAsync(PaymentInstructionsDbContext db, InboxRepository repository, InboxMessage message)
     {
         PaymentInstructionsUnitOfWork unitOfWork = new(db);

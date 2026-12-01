@@ -4,6 +4,7 @@ using PaymentInstructions.Application.Models.Configuration;
 
 namespace PaymentInstructions.Application.BackgroundJobs.Extensions;
 
+/// <summary>Registers the background jobs. Called once at startup by the host's dependency registration.</summary>
 public static class ServiceCollectionExtensions
 {
     /// <summary>

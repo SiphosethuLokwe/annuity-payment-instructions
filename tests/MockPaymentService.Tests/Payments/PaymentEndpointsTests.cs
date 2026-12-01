@@ -4,6 +4,16 @@ using MockPaymentService.Tests.Support;
 
 namespace MockPaymentService.Tests.Payments;
 
+/// <summary>
+/// Tests for the mock Payment Service's <c>POST /payments</c> and <c>GET /payments/{reference}</c>: the behaviour our
+/// service relies on from the real one.
+/// </summary>
+/// <remarks>
+/// The key promise is idempotency: the same <c>Idempotency-Key</c> and body is executed once and replayed after that
+/// (header <c>Idempotent-Replayed: true</c>); the same key with a different body is refused with
+/// <c>IDEMPOTENCY_KEY_REUSED</c>. The failure modes let our tests reproduce the brief's scenarios, including P-12345
+/// (processed, then the response is lost). A fake clock makes the slow and timeout modes finish instantly.
+/// </remarks>
 public sealed class PaymentEndpointsTests : IDisposable
 {
     private static readonly TimeSpan CompletionWait = TimeSpan.FromSeconds(10);
@@ -31,6 +41,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.False(response.Headers.Contains(PaymentClient.IdempotentReplayedHeader));
     }
 
+    /// <summary>
+    /// A payment without an idempotency key is refused and nothing is stored, so a request that could never be safely
+    /// retried is never accepted.
+    /// </summary>
     [Fact]
     public async Task Submit_MissingIdempotencyKey_ReturnsBadRequestProblem()
     {
@@ -52,6 +66,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    /// <summary>
+    /// The core idempotency promise: the second identical request returns the same payment id, marked as a replay,
+    /// and the payment is executed only once (2 requests received, 1 execution).
+    /// </summary>
     [Fact]
     public async Task Submit_SameKeyAndBodyAgain_ReplaysStoredPaymentWithoutExecuting()
     {
@@ -70,6 +88,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(2, (int?)stored["requestsReceived"]);
     }
 
+    /// <summary>
+    /// Reusing a key for a different amount or bank account is refused (422 <c>IDEMPOTENCY_KEY_REUSED</c>) and not
+    /// executed. Guards against a bug paying the wrong amount under an old key.
+    /// </summary>
     [Theory]
     [InlineData("amount")]
     [InlineData("bankAccountId")]
@@ -89,6 +111,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(1, (int?)stored?["executions"]);
     }
 
+    /// <summary>
+    /// A business rejection is stored too: a retry gets the same rejection replayed, and the status check reports
+    /// Failed with the reason.
+    /// </summary>
     [Fact]
     public async Task Submit_RejectMode_ReturnsRejectionAndStoresIt()
     {
@@ -108,6 +134,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal("INVALID_BANK_ACCOUNT", (string?)status["reasonCode"]);
     }
 
+    /// <summary>
+    /// A 503 means "not processed": nothing executed and a status check says 404. This is why our service treats 503
+    /// as safe to resend.
+    /// </summary>
     [Fact]
     public async Task Submit_UnavailableMode_ReturnsServiceUnavailableAndStoresNothing()
     {
@@ -122,6 +152,9 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(0, (int?)stored?["executions"]);
     }
 
+    /// <summary>
+    /// After a 503, a retry with the same key is executed for the first time (not a replay), and only once.
+    /// </summary>
     [Fact]
     public async Task Submit_RetryAfterUnavailable_ExecutesOnce()
     {
@@ -137,6 +170,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(2, (int?)stored?["requestsReceived"]);
     }
 
+    /// <summary>
+    /// Slow mode holds the request open (long enough for our client to time out) and then answers 503 without
+    /// processing it. Uses the fake clock to skip the wait.
+    /// </summary>
     [Fact]
     public async Task Submit_SlowMode_WaitsTimeoutDelayThenReturnsUnavailableWithoutProcessing()
     {
@@ -152,6 +189,11 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, status.StatusCode);
     }
 
+    /// <summary>
+    /// The P-12345 case: the payment is executed and visible in a status check while the response is still being held
+    /// back. Our client times out, but the money has moved, so the outcome must be treated as Unknown, not resent
+    /// blindly.
+    /// </summary>
     [Fact]
     public async Task Submit_ProcessThenTimeoutMode_StoresPaymentBeforeResponding()
     {
@@ -173,6 +215,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal((string?)statusBody["paymentId"], (string?)body["paymentId"]);
     }
 
+    /// <summary>
+    /// If the request is sent again after that lost response, the mock replays the stored payment: still one
+    /// execution. The safety net if a resend ever happens.
+    /// </summary>
     [Fact]
     public async Task Submit_ResendAfterProcessThenTimeout_ReplaysWithoutSecondExecution()
     {
@@ -189,6 +235,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(1, (int?)stored?["executions"]);
     }
 
+    /// <summary>
+    /// Twenty identical requests at the same moment: all get the same payment id, 19 are replays, one execution.
+    /// Proves the mock's idempotency is safe under a race, not just one request after another.
+    /// </summary>
     [Fact]
     public async Task Submit_ConcurrentRequestsWithSameKey_ExecutesExactlyOnce()
     {
@@ -210,6 +260,9 @@ public sealed class PaymentEndpointsTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// 404 means "never received"; our reconciliation uses this to decide a resend is safe.
+    /// </summary>
     [Fact]
     public async Task GetStatus_UnknownReference_ReturnsNotFound()
     {
@@ -234,6 +287,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Null(body["reasonCode"]);
     }
 
+    /// <summary>
+    /// Lets tests make one status check fail (503) to prove our reconciliation treats it as inconclusive and tries
+    /// again.
+    /// </summary>
     [Fact]
     public async Task GetStatus_StatusUnavailableMode_ReturnsServiceUnavailableOnce()
     {
@@ -257,6 +314,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    /// <summary>
+    /// Moves the fake clock forward 10 seconds at a time until the held request finishes, so slow and timeout modes
+    /// complete in milliseconds. Gives up after 10 real seconds.
+    /// </summary>
     private async Task<HttpResponseMessage> AdvanceUntilCompletedAsync(Task<HttpResponseMessage> pending)
     {
         using CancellationTokenSource timeout = new(CompletionWait);
@@ -270,6 +331,10 @@ public sealed class PaymentEndpointsTests : IDisposable
         return await pending;
     }
 
+    /// <summary>
+    /// Polls a condition every 20 ms until it is true, or fails after 10 seconds. Used to wait for the mock to reach
+    /// a state while a request is still in flight.
+    /// </summary>
     private static async Task WaitUntilAsync(Func<Task<bool>> condition)
     {
         using CancellationTokenSource timeout = new(CompletionWait);

@@ -3,8 +3,17 @@ using PaymentInstructions.Domain.Repository;
 
 namespace PaymentInstructions.IntegrationTests.Support;
 
+/// <summary>
+/// A hard-coded read store for the status API tests: one known instruction (P-12345, Succeeded) and nothing else.
+/// </summary>
+/// <remarks>
+/// Lets the API tests check routing, security and response shapes without a database.
+/// </remarks>
 internal sealed class FakeReadStore : IPaymentInstructionReadStore
 {
+    /// <summary>
+    /// The only id this store knows; any other id behaves as "not found".
+    /// </summary>
     public static readonly Guid KnownId = Guid.Parse("0195a1b2-0000-7000-8000-000000012345");
 
     public Task<PaymentInstructionView?> GetAsync(Guid id, CancellationToken cancellationToken) =>
@@ -23,6 +32,9 @@ internal sealed class FakeReadStore : IPaymentInstructionReadStore
 
     public Task<DateTime?> GetOldestUnknownSinceAsync(CancellationToken cancellationToken) => Task.FromResult<DateTime?>(null);
 
+    /// <summary>
+    /// The view returned for the known instruction.
+    /// </summary>
     private static PaymentInstructionView View() => new()
     {
         Id = KnownId,

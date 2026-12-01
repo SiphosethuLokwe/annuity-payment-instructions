@@ -6,9 +6,16 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>
+/// Tests for <see cref="PaymentInstructionRepository"/>'s claim queries against a real SQL Server.
+/// </summary>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
 {
+    /// <summary>
+    /// While the first worker holds locks on 3 instructions, the second skips them (<c>READPAST</c>) and gets the
+    /// other 3. Proves two workers never send the same instruction.
+    /// </summary>
     [Fact]
     public async Task LockDueForSubmissionAsync_TwoWorkersAtOnce_NeverLockTheSameInstruction()
     {
@@ -44,6 +51,9 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
         Assert.Empty(aIds.Intersect(b));
     }
 
+    /// <summary>
+    /// An instruction whose next attempt is in the future (waiting for backoff) is not picked up early.
+    /// </summary>
     [Fact]
     public async Task LockDueForSubmissionAsync_NotYetDue_IsNotReturned()
     {
@@ -58,6 +68,10 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
         Assert.Empty(due);
     }
 
+    /// <summary>
+    /// Reconciliation picks up Unknown instructions and Submitting ones whose lease has expired (a crashed worker). A
+    /// Submitting one with a live lease is still being worked on, and Pending ones belong to the submit job.
+    /// </summary>
     [Fact]
     public async Task LockDueForReconciliationAsync_ReturnsDueUnknownAndExpiredLeasesOnly()
     {
@@ -83,6 +97,9 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
         Assert.Equal(["P-1", "P-2"], due.Select(i => i.Reference).Order());
     }
 
+    /// <summary>
+    /// A Failed instruction doesn't count as active, so the annuity can get a new one.
+    /// </summary>
     [Fact]
     public async Task HasActiveInstructionAsync_OnlyFailedExists_IsFalse()
     {
@@ -97,6 +114,10 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
         Assert.False(await new PaymentInstructionRepository(db).HasActiveInstructionAsync("ANN-100245", CancellationToken.None));
     }
 
+    /// <summary>
+    /// Saves <paramref name="count"/> Pending instructions, each for a different annuity (only one live instruction
+    /// per annuity is allowed).
+    /// </summary>
     private static async Task SeedPendingAsync(string connectionString, int count, DateTime? now = null)
     {
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);

@@ -5,6 +5,15 @@ using Microsoft.Extensions.Logging;
 
 namespace Gateway.Tests.Security;
 
+/// <summary>
+/// Tests that every request the gateway turns away (401, 403, 429) is logged once, with the reason, at Information
+/// level.
+/// </summary>
+/// <remarks>
+/// This is what lets someone answer "why is the dashboard getting 401s?" from the logs. The logs say <i>why</i>
+/// (missing token, wrong audience, missing scope, which client was throttled) but never contain the token itself,
+/// because a token in a log could be stolen and reused.
+/// </remarks>
 public sealed class RejectionLoggingJwtBearerEventsTests : IClassFixture<StubBackend>, IDisposable
 {
     private const string StatusPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001";
@@ -30,6 +39,10 @@ public sealed class RejectionLoggingJwtBearerEventsTests : IClassFixture<StubBac
         Assert.Contains("MissingToken", log.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A token meant for the Payment Service is refused here. Proves the log names the reason (invalid audience) and
+    /// that the raw token text appears in no log line.
+    /// </summary>
     [Fact]
     public async Task Challenge_WrongAudience_LogsFailureTypeWithoutToken()
     {
@@ -67,9 +80,15 @@ public sealed class RejectionLoggingJwtBearerEventsTests : IClassFixture<StubBac
         Assert.Contains("client:dashboard", log.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Only the gateway's own "Rejected ..." log lines, ignoring framework noise.
+    /// </summary>
     private IEnumerable<CapturedLog> RejectionLogs() =>
         _factory.LoggerProvider.Logs.Where(l => l.Message.StartsWith("Rejected ", StringComparison.Ordinal));
 
+    /// <summary>
+    /// Sends a status GET through the gateway with the given bearer token.
+    /// </summary>
     private Task<HttpResponseMessage> SendAsync(string token)
     {
         HttpRequestMessage request = new(HttpMethod.Get, StatusPath);

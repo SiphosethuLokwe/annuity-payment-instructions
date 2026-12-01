@@ -1,5 +1,10 @@
 namespace MockPaymentService.Payments;
 
+/// <summary>Body of <c>POST /payments</c>, as our service sends it.</summary>
+/// <remarks>
+/// A record, so two requests are equal only when every field matches. That is how a reused key with a different
+/// body is detected.
+/// </remarks>
 public sealed record SubmitPaymentRequest
 {
     public required string Reference { get; init; }
