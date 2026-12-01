@@ -248,14 +248,41 @@ public sealed class PaymentInstruction
     /// <summary>Keeps a claimed row away from other workers while it is being processed, without a status change.</summary>
     public void Defer(DateTime untilUtc) => NextAttemptAtUtc = untilUtc;
 
-    public void ReturnToPendingAfterReview(DateTime nowUtc, string actor)
+    /// <summary>
+    /// Operator decision: send again with the same reference (so the same Idempotency-Key). Attempts restart, so
+    /// the normal limits apply again and a further failure comes back to a person, never an endless loop. Only
+    /// safe once the operator has confirmed with the provider that it was not paid.
+    /// </summary>
+    public void ResendAfterReview(string reason, DateTime nowUtc, string actor)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         EnsureStatus(PaymentInstructionStatus.Pending, PaymentInstructionStatus.ManualReview);
 
         SubmissionAttempts = 0;
         ReconciliationAttempts = 0;
         NextAttemptAtUtc = nowUtc;
-        MoveTo(PaymentInstructionStatus.Pending, "Returned to pending after manual review", actor, nowUtc);
+        MoveTo(PaymentInstructionStatus.Pending, $"Manual review: resend. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>Operator decision: the provider confirmed the payment (for example on its settlement report).</summary>
+    public void MarkSucceededAfterReview(string externalPaymentId, string reason, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(externalPaymentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureStatus(PaymentInstructionStatus.Succeeded, PaymentInstructionStatus.ManualReview);
+
+        ExternalPaymentId = externalPaymentId;
+        LastErrorCode = null;
+        MoveTo(PaymentInstructionStatus.Succeeded, $"Manual review: confirmed paid. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>Operator decision: this instruction will not be paid. Frees the annuity for a new instruction.</summary>
+    public void CancelAfterReview(string reason, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.ManualReview);
+
+        MoveTo(PaymentInstructionStatus.Cancelled, $"Manual review: cancelled. {reason}", actor, nowUtc);
     }
 
     public void ClearRecordedTransitions() => _recordedTransitions.Clear();

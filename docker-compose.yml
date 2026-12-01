@@ -71,6 +71,7 @@ services:
       KC_HEALTH_ENABLED: "true"
       PAYMENT_INSTRUCTION_SERVICE_CLIENT_SECRET: ${PAYMENT_INSTRUCTION_SERVICE_CLIENT_SECRET}
       PAYMENT_STATUS_READER_CLIENT_SECRET: ${PAYMENT_STATUS_READER_CLIENT_SECRET}
+      OPERATIONS_CONSOLE_CLIENT_SECRET: ${OPERATIONS_CONSOLE_CLIENT_SECRET:?add OPERATIONS_CONSOLE_CLIENT_SECRET to .env (see .env.example)}
     volumes:
       - ./deploy/keycloak/realm-annuities.json:/opt/keycloak/data/import/realm-annuities.json:ro
     ports:

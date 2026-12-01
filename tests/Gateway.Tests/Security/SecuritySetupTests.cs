@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using Gateway.Security;
 using Gateway.Tests.Support;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
@@ -14,6 +15,7 @@ namespace Gateway.Tests.Security;
 public sealed class SecuritySetupTests : IClassFixture<StubBackend>, IDisposable
 {
     private const string StatusPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001?include=history";
+    private const string ReviewPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001/review";
 
     private readonly GatewayFactory _factory;
     private readonly HttpClient _client;
@@ -87,11 +89,47 @@ public sealed class SecuritySetupTests : IClassFixture<StubBackend>, IDisposable
     }
 
     [Fact]
+    public async Task Review_ReadScopeOnly_ReturnsForbidden()
+    {
+        using HttpResponseMessage response = await PostReviewAsync(TestTokens.Create());
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Review_ReviewScope_IsForwarded()
+    {
+        using HttpResponseMessage response = await PostReviewAsync(TestTokens.Create(scope: GatewayScopes.ManualReview, clientId: "operations-console"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        EchoedRequest? echoed = await response.Content.ReadFromJsonAsync<EchoedRequest>();
+        Assert.Equal(ReviewPath, echoed!.Path);
+    }
+
+    [Fact]
+    public async Task StatusRead_ReviewScopeOnly_ReturnsForbidden()
+    {
+        using HttpResponseMessage response = await SendAsync(TestTokens.Create(scope: GatewayScopes.ManualReview, clientId: "operations-console"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
     public async Task HealthLive_NoToken_ReturnsOk()
     {
         using HttpResponseMessage response = await _client.GetAsync(new Uri("/health/live", UriKind.Relative));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private Task<HttpResponseMessage> PostReviewAsync(string token)
+    {
+        HttpRequestMessage request = new(HttpMethod.Post, ReviewPath)
+        {
+            Content = JsonContent.Create(new { decision = "Resend", reason = "Provider confirmed it never arrived" }),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return _client.SendAsync(request);
     }
 
     private Task<HttpResponseMessage> SendAsync(string token)

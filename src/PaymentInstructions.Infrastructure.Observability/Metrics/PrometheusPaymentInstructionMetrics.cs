@@ -11,6 +11,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
     private readonly Counter _submissions;
     private readonly Counter _reconciliations;
     private readonly Counter _manualReview;
+    private readonly Counter _manualReviewDecisions;
     private readonly Counter _outboxPublished;
     private readonly Counter _outboxPublishFailures;
     private readonly Gauge _outboxOldestAge;
@@ -30,6 +31,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
         _submissions = factory.CreateCounter(MetricNames.Submissions, "Submissions to the Payment Service, by outcome.", [MetricNames.OutcomeLabel]);
         _reconciliations = factory.CreateCounter(MetricNames.Reconciliations, "Status checks of Unknown instructions, by outcome.", [MetricNames.OutcomeLabel]);
         _manualReview = factory.CreateCounter(MetricNames.ManualReview, "Instructions moved to ManualReview, by stage.", [MetricNames.StageLabel]);
+        _manualReviewDecisions = factory.CreateCounter(MetricNames.ManualReviewDecisions, "Operator decisions on ManualReview instructions, by decision and outcome.", [MetricNames.DecisionLabel, MetricNames.OutcomeLabel]);
         _outboxPublished = factory.CreateCounter(MetricNames.OutboxPublished, "Outbox events published to Kafka.");
         _outboxPublishFailures = factory.CreateCounter(MetricNames.OutboxPublishFailures, "Outbox events Kafka did not acknowledge.");
         _outboxOldestAge = factory.CreateGauge(MetricNames.OutboxOldestUnpublishedAge, "Age of the oldest unpublished outbox event.");
@@ -57,6 +59,8 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
     public void RecordReconciliation(string outcome) => _reconciliations.WithLabels(outcome).Inc();
 
     public void RecordManualReview(string stage) => _manualReview.WithLabels(stage).Inc();
+
+    public void RecordManualReviewDecision(string decision, string outcome) => _manualReviewDecisions.WithLabels(decision, outcome).Inc();
 
     public void RecordOutboxPublished() => _outboxPublished.Inc();
 
@@ -105,6 +109,14 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
 
         _manualReview.WithLabels(MetricOutcomes.StageSubmission);
         _manualReview.WithLabels(MetricOutcomes.StageReconciliation);
+        foreach (string decision in new[] { MetricOutcomes.DecisionResend, MetricOutcomes.DecisionMarkSucceeded, MetricOutcomes.DecisionCancel })
+        {
+            foreach (string outcome in new[] { MetricOutcomes.Applied, MetricOutcomes.Refused, MetricOutcomes.Conflict })
+            {
+                _manualReviewDecisions.WithLabels(decision, outcome);
+            }
+        }
+
         _archived.WithLabels(MetricOutcomes.TableInbox);
         _archived.WithLabels(MetricOutcomes.TableOutbox);
 

@@ -22,6 +22,8 @@ internal sealed class FakeMetrics : IPaymentInstructionMetrics
 
     public void RecordManualReview(string stage) => Increment($"manual_review:{stage}");
 
+    public void RecordManualReviewDecision(string decision, string outcome) => Increment($"review:{decision}:{outcome}");
+
     public void RecordOutboxPublished() => Increment("outbox_published");
 
     public void RecordOutboxPublishFailure() => Increment("outbox_failure");

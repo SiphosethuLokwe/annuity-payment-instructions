@@ -32,6 +32,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ReconcileInstructionsHandler>();
         services.AddScoped<PublishOutboxHandler>();
         services.AddScoped<ArchiveFinishedMessagesHandler>();
+        services.AddScoped<ResolveManualReviewHandler>();
 
         return services;
     }

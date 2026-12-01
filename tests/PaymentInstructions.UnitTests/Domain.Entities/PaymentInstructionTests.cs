@@ -311,6 +311,72 @@ public sealed class PaymentInstructionTests
     }
 
     [Fact]
+    public void ResendAfterReview_InManualReview_ReturnsToPendingWithTheSameReferenceAndFreshAttempts()
+    {
+        PaymentInstruction instruction = InManualReview();
+
+        instruction.ResendAfterReview("Provider confirmed it never received P-12345", Now.AddHours(1), "operator:ops-console");
+
+        Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
+        Assert.Equal("P-12345", instruction.Reference);
+        Assert.Equal(0, instruction.SubmissionAttempts);
+        Assert.Equal(0, instruction.ReconciliationAttempts);
+        Assert.Equal(Now.AddHours(1), instruction.NextAttemptAtUtc);
+        StatusTransition last = instruction.RecordedTransitions[^1];
+        Assert.Equal(PaymentInstructionStatus.ManualReview, last.From);
+        Assert.Equal("operator:ops-console", last.Actor);
+        Assert.Contains("Provider confirmed it never received P-12345", last.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkSucceededAfterReview_InManualReview_StoresThePaymentIdAndIsFinal()
+    {
+        PaymentInstruction instruction = InManualReview();
+
+        instruction.MarkSucceededAfterReview("PAY-889", "Settlement report shows PAY-889", Now, "operator:ops-console");
+
+        Assert.Equal(PaymentInstructionStatus.Succeeded, instruction.Status);
+        Assert.Equal("PAY-889", instruction.ExternalPaymentId);
+        Assert.Null(instruction.LastErrorCode);
+        Assert.True(instruction.IsFinal);
+        Assert.Contains("Settlement report shows PAY-889", instruction.RecordedTransitions[^1].Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CancelAfterReview_InManualReview_IsCancelledAndFinal()
+    {
+        PaymentInstruction instruction = InManualReview();
+
+        instruction.CancelAfterReview("Annuitant deceased; claims team to handle", Now, "operator:ops-console");
+
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.True(instruction.IsFinal);
+    }
+
+    [Fact]
+    public void ReviewDecisions_NotInManualReview_AreRefused()
+    {
+        PaymentInstruction instruction = Unknown();
+
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.ResendAfterReview("reason", Now, Actor));
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkSucceededAfterReview("PAY-1", "reason", Now, Actor));
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.CancelAfterReview("reason", Now, Actor));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ReviewDecisions_WithoutAReason_AreRefused(string reason)
+    {
+        PaymentInstruction instruction = InManualReview();
+
+        Assert.ThrowsAny<ArgumentException>(() => instruction.ResendAfterReview(reason, Now, Actor));
+        Assert.ThrowsAny<ArgumentException>(() => instruction.CancelAfterReview(reason, Now, Actor));
+        Assert.ThrowsAny<ArgumentException>(() => instruction.MarkSucceededAfterReview("PAY-1", reason, Now, Actor));
+        Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
+    }
+
+    [Fact]
     public void Transitions_FullTimeoutScenario_RecordsEveryChangeInOrderWithRisingVersions()
     {
         PaymentInstruction instruction = NewInstruction();
@@ -338,12 +404,12 @@ public sealed class PaymentInstructionTests
     }
 
     [Fact]
-    public void ReturnToPendingAfterReview_ManualReview_ResetsAttemptsAndIsDueNow()
+    public void ResendAfterReview_ReachedReviewBecauseSubmissionsRanOut_ResetsAttemptsAndIsDueNow()
     {
         PaymentInstruction instruction = Unknown();
         instruction.MarkNotReceivedByPaymentService(Now, maxSubmissionAttempts: 1, Actor);
 
-        instruction.ReturnToPendingAfterReview(Now, "operator");
+        instruction.ResendAfterReview("Provider was down all morning", Now, "operator");
 
         Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
         Assert.Equal(0, instruction.SubmissionAttempts);
@@ -391,6 +457,17 @@ public sealed class PaymentInstructionTests
     {
         PaymentInstruction instruction = Submitting();
         instruction.MarkOutcomeUnknown("TIMEOUT", Now, Now, Actor);
+        return instruction;
+    }
+
+    private static PaymentInstruction InManualReview()
+    {
+        PaymentInstruction instruction = Unknown();
+        for (int check = 0; check < MaxReconciliationAttempts; check++)
+        {
+            instruction.MarkReconciliationInconclusive("HTTP_503", Now, Now, MaxReconciliationAttempts, Actor);
+        }
+
         return instruction;
     }
 }

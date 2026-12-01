@@ -61,6 +61,7 @@ public sealed class Program
         app.UseAuthorization();
 
         app.MapStatusEndpoints();
+        app.MapManualReviewEndpoints();
         app.MapHealthEndpoints();
         app.MapMetrics(ServiceInfo.MetricsPath);
 

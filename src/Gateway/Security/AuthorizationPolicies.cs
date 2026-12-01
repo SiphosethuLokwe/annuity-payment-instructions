@@ -4,4 +4,5 @@ namespace Gateway.Security;
 internal static class AuthorizationPolicies
 {
     public const string StatusRead = "StatusRead";
+    public const string ManualReview = "ManualReview";
 }

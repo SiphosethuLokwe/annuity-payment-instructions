@@ -33,7 +33,10 @@ internal static class SecurityRegistration
         services.AddAuthorizationBuilder()
             .AddPolicy(AuthorizationPolicies.StatusRead, policy => policy
                 .RequireAuthenticatedUser()
-                .RequireAssertion(context => Scopes.Contains(context.User.FindFirst(Scopes.ClaimType)?.Value, Scopes.PaymentInstructionsRead)));
+                .RequireAssertion(context => Scopes.Contains(context.User.FindFirst(Scopes.ClaimType)?.Value, Scopes.PaymentInstructionsRead)))
+            .AddPolicy(AuthorizationPolicies.ManualReview, policy => policy
+                .RequireAuthenticatedUser()
+                .RequireAssertion(context => Scopes.Contains(context.User.FindFirst(Scopes.ClaimType)?.Value, Scopes.PaymentInstructionsReview)));
 
         return services;
     }

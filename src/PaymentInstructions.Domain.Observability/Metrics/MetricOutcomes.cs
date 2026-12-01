@@ -18,6 +18,13 @@ public static class MetricOutcomes
     public const string Conflict = "conflict";
     public const string Error = "error";
 
+    public const string Applied = "applied";
+    public const string Refused = "refused";
+
+    public const string DecisionResend = "resend";
+    public const string DecisionMarkSucceeded = "mark_succeeded";
+    public const string DecisionCancel = "cancel";
+
     public const string StageSubmission = "submission";
     public const string StageReconciliation = "reconciliation";
 

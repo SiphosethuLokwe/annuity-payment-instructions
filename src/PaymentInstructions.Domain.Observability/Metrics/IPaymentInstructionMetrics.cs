@@ -13,6 +13,9 @@ public interface IPaymentInstructionMetrics
 
     void RecordManualReview(string stage);
 
+    /// <summary>An operator decision on a ManualReview instruction: applied, refused (not in review) or conflict.</summary>
+    void RecordManualReviewDecision(string decision, string outcome);
+
     void RecordOutboxPublished();
 
     void RecordOutboxPublishFailure();
