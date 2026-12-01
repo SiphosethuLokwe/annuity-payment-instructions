@@ -11,6 +11,12 @@ public sealed record WorkerOptions
     /// <summary>The Kafka activation consumer.</summary>
     public bool ConsumerEnabled { get; init; } = true;
 
+    /// <summary>
+    /// When not empty, only the named workers run (for example <c>instruction-creator</c>), so one job can be
+    /// stepped through in a debugger without the others interleaving. Empty, the default, runs them all.
+    /// </summary>
+    public string[] Only { get; init; } = [];
+
     /// <summary>How often <c>StatusGaugeWorker</c> counts instructions per status for the dashboards.</summary>
     public TimeSpan StatusGaugeInterval { get; init; } = TimeSpan.FromSeconds(15);
 
@@ -22,4 +28,12 @@ public sealed record WorkerOptions
     /// database is down.
     /// </summary>
     public TimeSpan ConsumerRetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// True if this worker should start: <see cref="Only"/> is empty (run everything) or names it (case does not
+    /// matter). Called by <c>PollingWorker</c> and <c>ActivationConsumerWorker</c> at startup; a worker that is not
+    /// selected logs "disabled by configuration" and does nothing.
+    /// </summary>
+    public bool IsSelected(string workerName) =>
+        Only.Length == 0 || Only.Contains(workerName, StringComparer.OrdinalIgnoreCase);
 }

@@ -53,7 +53,8 @@ internal abstract class PollingWorker(
     {
         await using (AsyncServiceScope startScope = scopeFactory.CreateAsyncScope())
         {
-            if (!startScope.ServiceProvider.GetRequiredService<IOptions<WorkerOptions>>().Value.Enabled)
+            WorkerOptions options = startScope.ServiceProvider.GetRequiredService<IOptions<WorkerOptions>>().Value;
+            if (!options.Enabled || !options.IsSelected(WorkerName))
             {
                 logger.LogInformation("{Worker} is disabled by configuration", WorkerName);
                 return;

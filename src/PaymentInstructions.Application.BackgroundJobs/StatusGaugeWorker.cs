@@ -16,9 +16,7 @@ namespace PaymentInstructions.Application.BackgroundJobs;
 internal sealed class StatusGaugeWorker(IServiceScopeFactory scopeFactory, IPaymentInstructionMetrics metrics, TimeProvider timeProvider, ILogger<StatusGaugeWorker> logger)
     : PollingWorker(scopeFactory, metrics, timeProvider, logger)
 {
-    private const string Name = "status-gauges";
-
-    protected override string WorkerName => Name;
+    protected override string WorkerName => WorkerNames.StatusGauges;
 
     /// <summary>How often the gauges are refreshed (<c>Workers:StatusGaugeInterval</c>).</summary>
     protected override TimeSpan Interval(IServiceProvider services) =>

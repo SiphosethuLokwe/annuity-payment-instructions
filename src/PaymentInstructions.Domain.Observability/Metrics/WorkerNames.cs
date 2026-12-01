@@ -14,4 +14,8 @@ public static class WorkerNames
     public const string InstructionReconciler = "instruction-reconciler";
     public const string OutboxPublisher = "outbox-publisher";
     public const string ArchiveJob = "archive-job";
+    public const string StatusGauges = "status-gauges";
+
+    public static IReadOnlyList<string> All { get; } =
+        [ActivationConsumer, InstructionCreator, InstructionSubmitter, InstructionReconciler, OutboxPublisher, ArchiveJob, StatusGauges];
 }

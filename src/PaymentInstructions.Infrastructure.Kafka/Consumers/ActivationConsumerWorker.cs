@@ -38,7 +38,7 @@ internal sealed class ActivationConsumerWorker(
     /// </remarks>
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!workerOptions.Value.ConsumerEnabled)
+        if (!workerOptions.Value.ConsumerEnabled || !workerOptions.Value.IsSelected(WorkerNames.ActivationConsumer))
         {
             logger.LogInformation("Activation consumer is disabled by configuration");
             return Task.CompletedTask;
