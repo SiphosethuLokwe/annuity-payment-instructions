@@ -1,6 +1,7 @@
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using PaymentInstructions.Application.BackgroundJobs;
+using PaymentInstructions.Application.Service.Tracing;
 
 namespace PaymentInstructions.Presentation.Api.Dependencies;
 
@@ -8,7 +9,7 @@ internal static class TracingRegistration
 {
     private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
-    /// <summary>Spans for HTTP in and out, SQL, and one per worker iteration. Exported over OTLP when an endpoint is set.</summary>
+    /// <summary>Spans for HTTP in and out, SQL, one per worker iteration and one per instruction step. Exported over OTLP when an endpoint is set.</summary>
     public static IServiceCollection AddTracing(this IServiceCollection services, IConfiguration configuration)
     {
         bool export = !string.IsNullOrWhiteSpace(configuration[OtlpEndpointKey]);
@@ -19,6 +20,7 @@ internal static class TracingRegistration
             {
                 tracing
                     .AddSource(WorkerTelemetry.ActivitySourceName)
+                    .AddSource(InstructionTracing.ActivitySourceName)
                     .AddAspNetCoreInstrumentation()
                     .AddHttpClientInstrumentation()
                     .AddSqlClientInstrumentation();

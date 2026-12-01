@@ -22,6 +22,7 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(m => m.PublishedAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(m => m.PublishAttempts).HasColumnType(ColumnDataType.Int);
         builder.Property(m => m.LastError).HasColumnType(ColumnDataType.Nvarchar500);
+        builder.Property(m => m.TraceParent).HasColumnType(ColumnDataType.Varchar55);
 
         builder.HasIndex(m => m.EventId).IsUnique().HasDatabaseName("UX_OutboxMessage_EventId");
         builder.HasIndex(m => m.Id).HasFilter("[PublishedAtUtc] IS NULL").HasDatabaseName("IX_OutboxMessage_Unpublished");

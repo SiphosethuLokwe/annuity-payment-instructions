@@ -32,7 +32,8 @@ public sealed class AnnuityActivatedHandler(
             message.Partition,
             message.Offset,
             message.Payload,
-            timeProvider.GetUtcNow().UtcDateTime);
+            timeProvider.GetUtcNow().UtcDateTime,
+            message.TraceParent);
 
         if (!await TrySaveAsync(inboxMessage, cancellationToken))
         {

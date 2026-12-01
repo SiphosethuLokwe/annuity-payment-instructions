@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PaymentInstructions.Domain.Entities;
@@ -56,6 +57,60 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         await using PaymentInstructionsDbContext check = SqlServerFixture.CreateContext(connectionString);
         Assert.Equal([1, 2, 3], await check.Audit.OrderBy(a => a.Id).Select(a => a.StatusVersion).ToListAsync());
         Assert.Equal(3, await check.OutboxMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task SaveChangesAsync_InsideATrace_StampsTheAuditRowAndTheEventWithIt()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        using ActivitySource source = new(nameof(SaveChangesAsync_InsideATrace_StampsTheAuditRowAndTheEventWithIt));
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = s => s == source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        string expectedTraceParent;
+        string expectedTraceId;
+        using (Activity activity = source.StartActivity("save")!)
+        {
+            expectedTraceParent = activity.Id!;
+            expectedTraceId = activity.TraceId.ToHexString();
+            await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+            db.PaymentInstructions.Add(Builders.Instruction());
+            await db.SaveChangesAsync();
+        }
+
+        await using PaymentInstructionsDbContext check = SqlServerFixture.CreateContext(connectionString);
+        Assert.Equal(expectedTraceId, (await check.Audit.SingleAsync()).TraceId);
+        Assert.Equal(expectedTraceParent, (await check.OutboxMessages.SingleAsync()).TraceParent);
+    }
+
+    [Fact]
+    public async Task SaveChangesAsync_InconclusiveStatusCheck_WritesACheckRowButNoAuditRowOrEvent()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        PaymentInstruction instruction = Builders.Instruction();
+        instruction.ClaimForSubmission(Builders.Now, TimeSpan.FromSeconds(30), "test");
+        instruction.MarkOutcomeUnknown("TIMEOUT", Builders.Now, Builders.Now, "test");
+        await using (PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString))
+        {
+            db.PaymentInstructions.Add(instruction);
+            await db.SaveChangesAsync();
+            instruction.MarkReconciliationInconclusive("HTTP_503", Builders.Now, Builders.Now, 10, "instruction-reconciler");
+            await db.SaveChangesAsync();
+        }
+
+        await using PaymentInstructionsDbContext check = SqlServerFixture.CreateContext(connectionString);
+        PaymentInstructionStatusCheck statusCheck = await check.StatusChecks.SingleAsync();
+        Assert.Equal(instruction.Id, statusCheck.PaymentInstructionId);
+        Assert.Equal(1, statusCheck.Attempt);
+        Assert.Equal("HTTP_503", statusCheck.OutcomeCode);
+        Assert.Equal("instruction-reconciler", statusCheck.Actor);
+        Assert.Equal(3, await check.Audit.CountAsync());
+        Assert.Equal(3, await check.OutboxMessages.CountAsync());
+        Assert.Empty(instruction.RecordedChecks);
     }
 
     [Fact]
@@ -163,7 +218,10 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         List<string> statuses = await db.Database.SqlQueryRaw<string>("SELECT [Status] AS [Value] FROM [dbo].[vw_PaymentInstruction]").ToListAsync();
         List<string> audit = await db.Database.SqlQueryRaw<string>("SELECT [ToStatus] AS [Value] FROM [dbo].[vw_PaymentInstructionAudit]").ToListAsync();
 
+        List<int> checks = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM [dbo].[vw_PaymentInstructionStatusCheck]").ToListAsync();
+
         Assert.Equal(["Pending"], statuses);
         Assert.Equal(["Pending"], audit);
+        Assert.Equal([0], checks);
     }
 }

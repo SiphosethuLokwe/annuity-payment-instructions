@@ -20,10 +20,11 @@ internal static class Builders
                 Frequency = PaymentFrequency.Monthly,
                 PaymentDay = 25,
                 BankAccountId = "BA-4598",
+                TraceParent = null,
             },
             now ?? Now,
             "test");
 
     public static InboxMessage Inbox(long offset, Guid? eventId = null, string payload = "{}") =>
-        InboxMessage.Receive(eventId ?? Guid.NewGuid(), "annuities.activated.v1", 0, offset, payload, Now);
+        InboxMessage.Receive(eventId ?? Guid.NewGuid(), "annuities.activated.v1", 0, offset, payload, Now, null);
 }

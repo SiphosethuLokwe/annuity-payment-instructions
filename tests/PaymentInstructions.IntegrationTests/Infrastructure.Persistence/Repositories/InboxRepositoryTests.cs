@@ -30,10 +30,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
     public async Task Add_SameOffsetRedelivered_IsRefusedEvenWithoutAnEventId()
     {
         string connectionString = await sql.CreateDatabaseAsync();
-        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now));
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now, null));
 
         await Assert.ThrowsAsync<DuplicateKeyException>(
-            () => SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now)));
+            () => SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now, null)));
     }
 
     [Fact]
@@ -41,8 +41,8 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
     {
         string connectionString = await sql.CreateDatabaseAsync();
 
-        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 1, "x", Builders.Now));
-        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 2, "y", Builders.Now));
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 1, "x", Builders.Now, null));
+        await SaveAsync(connectionString, InboxMessage.Receive(null, "annuities.activated.v1", 0, 2, "y", Builders.Now, null));
 
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         Assert.Equal(2, await db.InboxMessages.CountAsync());
@@ -89,10 +89,10 @@ public sealed class InboxRepositoryTests(SqlServerFixture sql)
         string connectionString = await sql.CreateDatabaseAsync();
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
         InboxRepository repository = new(db);
-        await RejectAsync(db, repository, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now));
+        await RejectAsync(db, repository, InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now, null));
 
-        bool sameOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now), CancellationToken.None);
-        bool otherOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 8, "{broken", Builders.Now), CancellationToken.None);
+        bool sameOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", Builders.Now, null), CancellationToken.None);
+        bool otherOffset = await repository.IsAlreadyRejectedAsync(InboxMessage.Receive(null, "annuities.activated.v1", 0, 8, "{broken", Builders.Now, null), CancellationToken.None);
 
         Assert.True(sameOffset);
         Assert.False(otherOffset);

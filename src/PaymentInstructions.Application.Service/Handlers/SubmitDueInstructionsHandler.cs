@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Application.Service.Mappers;
+using PaymentInstructions.Application.Service.Tracing;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Interfaces;
@@ -43,6 +45,8 @@ public sealed class SubmitDueInstructionsHandler(
         int submitted = 0;
         foreach (PaymentInstruction instruction in claimed)
         {
+            using Activity? activity = InstructionTracing.Start(InstructionTracing.SubmitOperation, instruction.TraceParent);
+            activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
                 await SendToPaymentServiceAsync(instruction, cancellationToken);

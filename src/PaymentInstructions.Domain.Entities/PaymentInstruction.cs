@@ -18,6 +18,7 @@ public sealed class PaymentInstruction
     public const string MissingPaymentIdErrorCode = "MISSING_PAYMENT_ID";
 
     private readonly List<StatusTransition> _recordedTransitions = [];
+    private readonly List<StatusCheck> _recordedChecks = [];
 
     private PaymentInstruction()
     {
@@ -59,6 +60,9 @@ public sealed class PaymentInstruction
 
     public string? LastErrorCode { get; private set; }
 
+    /// <summary>W3C trace context from the activation, so submission and reconciliation join the same trace.</summary>
+    public string? TraceParent { get; private set; }
+
     public DateTime CreatedAtUtc { get; private set; }
 
     public DateTime UpdatedAtUtc { get; private set; }
@@ -68,6 +72,8 @@ public sealed class PaymentInstruction
     public bool IsFinal => Status is PaymentInstructionStatus.Succeeded or PaymentInstructionStatus.Failed or PaymentInstructionStatus.Cancelled;
 
     public IReadOnlyList<StatusTransition> RecordedTransitions => _recordedTransitions;
+
+    public IReadOnlyList<StatusCheck> RecordedChecks => _recordedChecks;
 
     public static PaymentInstruction Create(NewPaymentInstruction details, DateTime nowUtc, string actor)
     {
@@ -102,6 +108,7 @@ public sealed class PaymentInstruction
             Frequency = details.Frequency,
             PaymentDay = details.PaymentDay,
             BankAccountId = details.BankAccountId,
+            TraceParent = details.TraceParent,
             NextAttemptAtUtc = nowUtc,
             CreatedAtUtc = nowUtc,
         };
@@ -207,6 +214,13 @@ public sealed class PaymentInstruction
 
         ReconciliationAttempts++;
         LastErrorCode = errorCode;
+        _recordedChecks.Add(new StatusCheck
+        {
+            Attempt = ReconciliationAttempts,
+            OutcomeCode = errorCode,
+            Actor = actor,
+            CheckedAtUtc = nowUtc,
+        });
 
         if (ReconciliationAttempts >= maxReconciliationAttempts)
         {
@@ -232,6 +246,8 @@ public sealed class PaymentInstruction
     }
 
     public void ClearRecordedTransitions() => _recordedTransitions.Clear();
+
+    public void ClearRecordedChecks() => _recordedChecks.Clear();
 
     private void EnsureStatus(PaymentInstructionStatus target, params PaymentInstructionStatus[] allowedFrom)
     {

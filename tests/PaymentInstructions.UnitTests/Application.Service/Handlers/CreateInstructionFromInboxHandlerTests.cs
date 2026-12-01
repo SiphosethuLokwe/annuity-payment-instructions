@@ -28,6 +28,18 @@ public sealed class CreateInstructionFromInboxHandlerTests
     }
 
     [Fact]
+    public async Task ProcessDueAsync_ActivationArrivedWithATraceParent_InstructionKeepsItForLaterSteps()
+    {
+        const string traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        await ReceiveRaw(TestData.Json(TestData.ValidActivation()), TestData.EventId, traceParent);
+
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+
+        PaymentInstruction instruction = Assert.Single(_instructions.Instructions);
+        Assert.Equal(traceParent, instruction.TraceParent);
+    }
+
+    [Fact]
     public async Task ProcessDueAsync_ValidEligibleActivation_CreatesPendingInstructionAndMarksInboxProcessed()
     {
         InboxMessage message = await Receive(TestData.ValidActivation());
@@ -97,9 +109,9 @@ public sealed class CreateInstructionFromInboxHandlerTests
     [Fact]
     public async Task CreateInstructionsFromInboxAsync_EventAlreadyRejected_RemovesTheRedeliveredCopyWithoutANewRejection()
     {
-        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 99, "{}", TestData.Now);
+        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 99, "{}", TestData.Now, null);
         _inbox.Rejected.Add(original.Reject(InboxRejectionReason.InvalidPayload, "bad", null, TestData.Now));
-        InboxMessage redelivered = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 100, TestData.Json(TestData.ValidActivation()), TestData.Now);
+        InboxMessage redelivered = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 100, TestData.Json(TestData.ValidActivation()), TestData.Now, null);
         _inbox.Seed(redelivered);
 
         await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
@@ -236,9 +248,9 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
     private Task<InboxMessage> Receive(AnnuityActivatedV1 activation) => ReceiveRaw(TestData.Json(activation), activation.EventId);
 
-    private async Task<InboxMessage> ReceiveRaw(string payload, Guid? eventId)
+    private async Task<InboxMessage> ReceiveRaw(string payload, Guid? eventId, string? traceParent = null)
     {
-        InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 0, _inbox.Messages.Count, payload, TestData.Now);
+        InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 0, _inbox.Messages.Count, payload, TestData.Now, traceParent);
         _inbox.Seed(message);
         return await Task.FromResult(message);
     }

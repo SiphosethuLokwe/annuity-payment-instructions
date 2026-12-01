@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
+using PaymentInstructions.Application.Service.Tracing;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Interfaces;
@@ -42,6 +44,8 @@ public sealed class ReconcileInstructionsHandler(
         int reconciled = 0;
         foreach (PaymentInstruction instruction in claimed)
         {
+            using Activity? activity = InstructionTracing.Start(InstructionTracing.ReconcileOperation, instruction.TraceParent);
+            activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
                 await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);

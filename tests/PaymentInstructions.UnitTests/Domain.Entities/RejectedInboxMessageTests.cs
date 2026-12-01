@@ -10,7 +10,7 @@ public sealed class RejectedInboxMessageTests
     public void Reject_ValidMessage_KeepsTheOriginalMessageAndWhyItWasRejected()
     {
         Guid eventId = Guid.NewGuid();
-        InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 2, 41, "{\"annuityId\":\"ANN-200001\"}", TestData.Now);
+        InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 2, 41, "{\"annuityId\":\"ANN-200001\"}", TestData.Now, null);
 
         RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-200001", TestData.Now.AddSeconds(5));
 
@@ -30,7 +30,7 @@ public sealed class RejectedInboxMessageTests
     [Fact]
     public void Reject_MalformedMessageWithoutAnEventId_IsStillKeptByItsKafkaPosition()
     {
-        InboxMessage message = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", TestData.Now);
+        InboxMessage message = InboxMessage.Receive(null, "annuities.activated.v1", 0, 7, "{broken", TestData.Now, null);
 
         RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.MalformedPayload, "Not JSON.", null, TestData.Now);
 
@@ -43,7 +43,7 @@ public sealed class RejectedInboxMessageTests
     [Fact]
     public void Reject_LongDetail_IsTruncatedToTheColumnLength()
     {
-        InboxMessage message = InboxMessage.Receive(Guid.NewGuid(), "annuities.activated.v1", 0, 1, "{}", TestData.Now);
+        InboxMessage message = InboxMessage.Receive(Guid.NewGuid(), "annuities.activated.v1", 0, 1, "{}", TestData.Now, null);
 
         RejectedInboxMessage rejected = message.Reject(InboxRejectionReason.InvalidPayload, new string('x', 2000), null, TestData.Now);
 

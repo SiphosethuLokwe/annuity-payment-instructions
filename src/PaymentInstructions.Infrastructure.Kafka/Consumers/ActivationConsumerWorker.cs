@@ -102,6 +102,7 @@ internal sealed class ActivationConsumerWorker(
                     Partition = result.Partition.Value,
                     Offset = result.Offset.Value,
                     Payload = result.Message.Value ?? string.Empty,
+                    TraceParent = TraceParentHeader.Read(result.Message.Headers),
                 },
                 stoppingToken);
 

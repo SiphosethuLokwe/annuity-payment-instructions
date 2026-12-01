@@ -14,6 +14,7 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
         builder.ToTable(TableNames.PaymentInstruction);
         builder.HasKey(p => p.Id).HasName("PK_PaymentInstruction");
         builder.Ignore(p => p.RecordedTransitions);
+        builder.Ignore(p => p.RecordedChecks);
         builder.Ignore(p => p.IsFinal);
 
         ConfigureColumns(builder);
@@ -42,6 +43,7 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
         builder.Property(p => p.NextAttemptAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(p => p.LeaseExpiresAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(p => p.ExternalPaymentId).HasColumnType(ColumnDataType.Varchar100);
+        builder.Property(p => p.TraceParent).HasColumnType(ColumnDataType.Varchar55);
         builder.Property(p => p.LastErrorCode).HasColumnType(ColumnDataType.Varchar100);
         builder.Property(p => p.CreatedAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(p => p.UpdatedAtUtc).HasColumnType(ColumnDataType.DateTime2);

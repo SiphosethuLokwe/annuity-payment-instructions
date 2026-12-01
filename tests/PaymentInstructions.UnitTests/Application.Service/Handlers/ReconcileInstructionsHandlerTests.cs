@@ -89,6 +89,9 @@ public sealed class ReconcileInstructionsHandlerTests
         Assert.Equal(PaymentInstructionStatus.Unknown, instruction.Status);
         Assert.Equal(1, instruction.ReconciliationAttempts);
         Assert.Equal(TestData.Now.AddSeconds(10), instruction.NextAttemptAtUtc);
+        (string reference, StatusCheck check) = Assert.Single(_unitOfWork.SavedChecks);
+        Assert.Equal("P-12345", reference);
+        Assert.Equal("HTTP_503", check.OutcomeCode);
     }
 
     [Fact]

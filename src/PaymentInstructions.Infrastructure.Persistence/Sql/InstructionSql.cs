@@ -10,11 +10,11 @@ internal static class InstructionSql
     private const string InstructionColumns =
         "[Id], [Reference], [SourceEventId], [AnnuityId], [ClientId], [Amount], [Currency], [Frequency], [PaymentDay], " +
         "[BankAccountId], [StatusId], [StatusVersion], [SubmissionAttempts], [ReconciliationAttempts], [NextAttemptAtUtc], " +
-        "[LeaseExpiresAtUtc], [ExternalPaymentId], [LastErrorCode], [CreatedAtUtc], [UpdatedAtUtc], [RowVersion]";
+        "[LeaseExpiresAtUtc], [ExternalPaymentId], [LastErrorCode], [TraceParent], [CreatedAtUtc], [UpdatedAtUtc], [RowVersion]";
 
     private const string InboxColumns =
         "[Id], [EventId], [Topic], [Partition], [Offset], [Payload], [StatusId], " +
-        "[LastErrorCode], [ProcessingAttempts], [NextAttemptAtUtc], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId]";
+        "[LastErrorCode], [ProcessingAttempts], [NextAttemptAtUtc], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId], [TraceParent]";
 
     public const string LockDueForSubmission =
         "SELECT TOP (@batchSize) " + InstructionColumns + " " +

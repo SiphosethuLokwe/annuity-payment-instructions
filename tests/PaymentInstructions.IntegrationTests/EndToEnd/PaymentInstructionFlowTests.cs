@@ -166,7 +166,7 @@ public sealed class PaymentInstructionFlowTests(SqlServerContainerFixture sql)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<AnnuityActivatedHandler>().SaveToInboxAsync(
-            new ConsumedMessage { Topic = Topic, Partition = 0, Offset = offset, Payload = payload },
+            new ConsumedMessage { Topic = Topic, Partition = 0, Offset = offset, Payload = payload, TraceParent = null },
             CancellationToken.None);
     }
 

@@ -7,6 +7,7 @@ internal static class TableNames
     public const string PaymentInstruction = "PaymentInstruction";
     public const string PaymentInstructionAudit = "PaymentInstructionAudit";
     public const string PaymentInstructionStatus = "PaymentInstructionStatus";
+    public const string PaymentInstructionStatusCheck = "PaymentInstructionStatusCheck";
     public const string InboxMessage = "InboxMessage";
     public const string InboxMessageStatus = "InboxMessageStatus";
     public const string RejectedInboxMessage = "RejectedInboxMessage";

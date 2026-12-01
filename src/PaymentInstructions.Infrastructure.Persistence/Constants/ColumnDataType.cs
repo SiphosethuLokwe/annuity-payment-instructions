@@ -13,6 +13,7 @@ internal static class ColumnDataType
     public const string Varchar20 = "varchar(20)";
     public const string Varchar32 = "varchar(32)";
     public const string Varchar50 = "varchar(50)";
+    public const string Varchar55 = "varchar(55)";
     public const string Varchar100 = "varchar(100)";
     public const string Varchar200 = "varchar(200)";
     public const string Nvarchar300 = "nvarchar(300)";

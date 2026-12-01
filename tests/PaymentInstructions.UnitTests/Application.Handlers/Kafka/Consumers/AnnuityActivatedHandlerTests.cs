@@ -33,6 +33,16 @@ public sealed class StoreActivationMessageHandlerTests
     }
 
     [Fact]
+    public async Task SaveToInboxAsync_MessageCarriesATraceParent_KeepsItOnTheInboxRow()
+    {
+        const string traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+        await _handler.SaveToInboxAsync(Message(42, TestData.Json(TestData.ValidActivation()), traceParent), CancellationToken.None);
+
+        Assert.Equal(traceParent, Assert.Single(_inbox.Messages).TraceParent);
+    }
+
+    [Fact]
     public async Task SaveToInboxAsync_UniqueIndexRefusesTheMessage_DiscardsItAndReportsDuplicate()
     {
         string payload = TestData.Json(TestData.ValidActivation());
@@ -89,7 +99,7 @@ public sealed class StoreActivationMessageHandlerTests
     public async Task SaveToInboxAsync_EventWasAlreadyRejectedAndMovedOut_ReportsDuplicate()
     {
         string payload = TestData.Json(TestData.ValidActivation());
-        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 42, payload, TestData.Now);
+        InboxMessage original = InboxMessage.Receive(TestData.EventId, "annuities.activated.v1", 0, 42, payload, TestData.Now, null);
         _inbox.Rejected.Add(original.Reject(InboxRejectionReason.NotEligible, "Annuity is suspended.", "ANN-100245", TestData.Now));
 
         StoreActivationResult result = await _handler.SaveToInboxAsync(Message(43, payload), CancellationToken.None);
@@ -98,11 +108,12 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Empty(_inbox.Messages);
     }
 
-    private static ConsumedMessage Message(long offset, string payload) => new()
+    private static ConsumedMessage Message(long offset, string payload, string? traceParent = null) => new()
     {
         Topic = "annuities.activated.v1",
         Partition = 0,
         Offset = offset,
         Payload = payload,
+        TraceParent = traceParent,
     };
 }

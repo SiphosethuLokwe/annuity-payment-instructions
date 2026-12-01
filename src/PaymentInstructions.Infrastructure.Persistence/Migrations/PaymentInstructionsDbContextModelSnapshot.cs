@@ -73,6 +73,9 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("varchar(200)");
 
+                    b.Property<string>("TraceParent")
+                        .HasColumnType("varchar(55)");
+
                     b.HasKey("Id")
                         .HasName("PK_InboxMessage");
 
@@ -229,6 +232,9 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("varchar(200)");
 
+                    b.Property<string>("TraceParent")
+                        .HasColumnType("varchar(55)");
+
                     b.HasKey("Id")
                         .HasName("PK_OutboxMessage");
 
@@ -322,6 +328,9 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                     b.Property<int>("SubmissionAttempts")
                         .HasColumnType("int");
 
+                    b.Property<string>("TraceParent")
+                        .HasColumnType("varchar(55)");
+
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("datetime2(7)");
 
@@ -396,6 +405,43 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_PaymentInstructionAudit_PaymentInstructionId_StatusVersion");
 
                     b.ToTable("PaymentInstructionAudit", "dbo");
+                });
+
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.PaymentInstructionStatusCheck", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CheckedAtUtc")
+                        .HasColumnType("datetime2(7)");
+
+                    b.Property<string>("OutcomeCode")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<Guid>("PaymentInstructionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TraceId")
+                        .HasColumnType("varchar(32)");
+
+                    b.HasKey("Id")
+                        .HasName("PK_PaymentInstructionStatusCheck");
+
+                    b.HasIndex("PaymentInstructionId", "CheckedAtUtc")
+                        .HasDatabaseName("IX_PaymentInstructionStatusCheck_PaymentInstructionId_CheckedAtUtc");
+
+                    b.ToTable("PaymentInstructionStatusCheck", "dbo");
                 });
 
             modelBuilder.Entity("PaymentInstructions.Domain.Entities.RejectedInboxMessage", b =>
@@ -495,6 +541,16 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_PaymentInstructionAudit_ToStatus");
+                });
+
+            modelBuilder.Entity("PaymentInstructions.Domain.Entities.PaymentInstructionStatusCheck", b =>
+                {
+                    b.HasOne("PaymentInstructions.Domain.Entities.PaymentInstruction", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentInstructionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_PaymentInstructionStatusCheck_PaymentInstruction");
                 });
 #pragma warning restore 612, 618
         }

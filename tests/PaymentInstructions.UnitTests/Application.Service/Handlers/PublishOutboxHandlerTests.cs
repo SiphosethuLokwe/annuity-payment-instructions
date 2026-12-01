@@ -86,5 +86,6 @@ public sealed class PublishOutboxHandlerTests
         EventType = "PaymentInstructionStatusChanged",
         Payload = "{}",
         CreatedAtUtc = TestData.Now,
+        TraceParent = null,
     };
 }

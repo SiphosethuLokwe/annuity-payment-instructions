@@ -28,6 +28,7 @@ internal sealed class InboxMessageConfiguration : IEntityTypeConfiguration<Inbox
         builder.Property(m => m.ReceivedAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(m => m.ProcessedAtUtc).HasColumnType(ColumnDataType.DateTime2);
         builder.Property(m => m.PaymentInstructionId).HasColumnType(ColumnDataType.UniqueIdentifier);
+        builder.Property(m => m.TraceParent).HasColumnType(ColumnDataType.Varchar55);
 
         builder.HasOne<InboxMessageStatusLookup>()
             .WithMany()

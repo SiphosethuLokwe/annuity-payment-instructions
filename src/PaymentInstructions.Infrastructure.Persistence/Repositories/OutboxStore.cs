@@ -22,6 +22,7 @@ internal sealed class OutboxStore(PaymentInstructionsDbContext db) : IOutboxStor
                 EventType = m.EventType,
                 Payload = m.Payload,
                 CreatedAtUtc = m.CreatedAtUtc,
+                TraceParent = m.TraceParent,
             })
             .ToListAsync(cancellationToken);
 

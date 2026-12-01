@@ -24,7 +24,7 @@ public sealed class InboxMessageTests
     [Fact]
     public void Receive_EmptyPayload_StillReceivedSoNothingIsLost()
     {
-        InboxMessage message = InboxMessage.Receive(null, "annuities.activated.v1", 0, 42, string.Empty, Now);
+        InboxMessage message = InboxMessage.Receive(null, "annuities.activated.v1", 0, 42, string.Empty, Now, null);
 
         Assert.Equal(InboxMessageStatus.Received, message.Status);
         Assert.Null(message.EventId);
@@ -33,7 +33,7 @@ public sealed class InboxMessageTests
     [Fact]
     public void Receive_NegativeOffset_Throws()
     {
-        Assert.Throws<DomainRuleException>(() => InboxMessage.Receive(EventId, "t", 0, -1, "{}", Now));
+        Assert.Throws<DomainRuleException>(() => InboxMessage.Receive(EventId, "t", 0, -1, "{}", Now, null));
     }
 
     [Fact]
@@ -130,5 +130,5 @@ public sealed class InboxMessageTests
     }
 
     private static InboxMessage Received() =>
-        InboxMessage.Receive(EventId, "annuities.activated.v1", 0, 42, "{}", Now);
+        InboxMessage.Receive(EventId, "annuities.activated.v1", 0, 42, "{}", Now, null);
 }

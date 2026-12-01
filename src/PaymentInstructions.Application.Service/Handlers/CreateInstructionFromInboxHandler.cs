@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.Extensions.Logging;
@@ -7,6 +8,7 @@ using PaymentInstructions.Application.Events.V1;
 using PaymentInstructions.Application.Events.V1.Consumed;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
+using PaymentInstructions.Application.Service.Tracing;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Interfaces;
@@ -113,6 +115,8 @@ public sealed class CreateInstructionFromInboxHandler(
             return false;
         }
 
+        using Activity? activity = InstructionTracing.Start(InstructionTracing.CreateOperation, message.TraceParent);
+
         if (await inbox.IsAlreadyRejectedAsync(message, cancellationToken))
         {
             await RemoveDuplicateAsync(message, cancellationToken);
@@ -198,6 +202,7 @@ public sealed class CreateInstructionFromInboxHandler(
                 Frequency = frequency,
                 PaymentDay = activation.PaymentDay!.Value,
                 BankAccountId = activation.BankAccountId!,
+                TraceParent = Activity.Current?.Id ?? message.TraceParent,
             },
             nowUtc,
             WorkerNames.InstructionCreator);

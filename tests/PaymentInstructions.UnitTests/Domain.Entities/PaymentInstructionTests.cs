@@ -252,6 +252,43 @@ public sealed class PaymentInstructionTests
     }
 
     [Fact]
+    public void MarkReconciliationInconclusive_AttemptsLeft_RecordsTheCheckForTheAuditTrail()
+    {
+        PaymentInstruction instruction = Unknown();
+
+        instruction.MarkReconciliationInconclusive("HTTP_503", Now, Now.AddSeconds(40), MaxReconciliationAttempts, Actor);
+
+        StatusCheck check = Assert.Single(instruction.RecordedChecks);
+        Assert.Equal(1, check.Attempt);
+        Assert.Equal("HTTP_503", check.OutcomeCode);
+        Assert.Equal(Actor, check.Actor);
+        Assert.Equal(Now, check.CheckedAtUtc);
+    }
+
+    [Fact]
+    public void MarkReconciliationInconclusive_AttemptsExhausted_RecordsEveryCheckIncludingTheLast()
+    {
+        PaymentInstruction instruction = Unknown();
+
+        instruction.MarkReconciliationInconclusive("HTTP_503", Now, Now, MaxReconciliationAttempts, Actor);
+        instruction.MarkReconciliationInconclusive("TIMEOUT", Now, Now, MaxReconciliationAttempts, Actor);
+
+        Assert.Equal([1, 2], instruction.RecordedChecks.Select(c => c.Attempt));
+        Assert.Equal(["HTTP_503", "TIMEOUT"], instruction.RecordedChecks.Select(c => c.OutcomeCode));
+    }
+
+    [Fact]
+    public void ClearRecordedChecks_AfterASave_ForgetsTheChecks()
+    {
+        PaymentInstruction instruction = Unknown();
+        instruction.MarkReconciliationInconclusive("HTTP_503", Now, Now, MaxReconciliationAttempts, Actor);
+
+        instruction.ClearRecordedChecks();
+
+        Assert.Empty(instruction.RecordedChecks);
+    }
+
+    [Fact]
     public void Transitions_FullTimeoutScenario_RecordsEveryChangeInOrderWithRisingVersions()
     {
         PaymentInstruction instruction = NewInstruction();
@@ -316,6 +353,7 @@ public sealed class PaymentInstructionTests
                 Frequency = PaymentFrequency.Monthly,
                 PaymentDay = paymentDay,
                 BankAccountId = "BA-4598",
+                TraceParent = null,
             },
             Now,
             Actor);

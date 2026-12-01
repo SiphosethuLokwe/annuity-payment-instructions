@@ -53,6 +53,7 @@ internal static class TestData
                 Frequency = PaymentFrequency.Monthly,
                 PaymentDay = 25,
                 BankAccountId = "BA-4598",
+                TraceParent = null,
             },
             Now,
             "test");
