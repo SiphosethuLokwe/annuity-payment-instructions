@@ -899,6 +899,43 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <p>Correctness: 391 automated tests, including the P-12345 end-to-end test against a real SQL Server and the real mock; concurrency tests on real SQL Server (not an in-memory database, because locking hints and filtered indexes only behave correctly there). Security: gateway tests for 401/403 and scopes; the mock rejects calls without a valid token; live checks for a missing token and a Kafka ACL denial. Alerts: <code>promtool</code> tests.</p></details>
 
 <h3>Design choices and judgement</h3>
+<details><summary>CAP theorem: did you choose consistency or availability?</summary>
+<p><b>Say this:</b> "For the payment itself, consistency over availability, or more exactly <b>safety over liveness</b>: when we can't be sure, we stop and ask rather than act. That's why a timeout is Unknown and not a retry. At the edges we stay available: Kafka holds activations if we're down, and consumers get our status changes a moment later through the outbox. So it's consistent at the core and eventually consistent between services."</p>
+<p><b>Simple picture:</b> paying late can be fixed; paying twice is money gone. So when in doubt, we wait.</p>
+<p><b>Where we chose consistency (stop rather than guess):</b></p>
+<ul>
+<li><b>Payment Service times out (P-12345):</b> no resend. It goes to Unknown and we ask first.</li>
+<li><b>Database down:</b> the jobs do nothing, and the Kafka offset isn't stored, so nothing is processed until it can be recorded.</li>
+<li><b>Two workers, one row:</b> one wins; the other skips it (claim, lease, row version).</li>
+<li><b>No clear answer after 10 checks:</b> a person decides. The system doesn't guess.</li>
+<li><b>Publishing to Kafka:</b> <code>acks=all</code> with idempotence. A send fails rather than lose or duplicate an event.</li>
+</ul>
+<p><b>Where we chose availability (keep going, catch up later):</b></p>
+<ul>
+<li><b>Taking in activations:</b> the activation system publishes to Kafka even while we're down. We catch up when we're back.</li>
+<li><b>Telling other systems:</b> status events go out through the outbox a moment after the change, so consumers are <b>eventually consistent</b> with us.</li>
+<li><b>Us and the Payment Service:</b> we can disagree for a while (Unknown), and reconciliation brings us back in line.</li>
+</ul>
+<p><b>If they push, "isn't CAP only about network partitions?":</b> "Yes. Strictly it's about a replicated data store, and ours is a single SQL Server primary. I'm using it for the trade-off we make when the Payment Service is unreachable: we give up doing it now to be sure we never do it twice. PACELC puts it better: even when nothing is broken, we accept a little delay, the status check, in return for being sure."</p></details>
+
+<details><summary>ACID: where do you rely on database transactions, and where can't you?</summary>
+<p><b>Say this:</b> "Everything that happens inside our database is one ACID transaction: the status change, its audit row and its outbox event are saved together or not at all. The one thing that can't be in a transaction is the call to the Payment Service, because it's another company's system. For that we use a lease, the idempotency key and reconciliation instead of a distributed transaction."</p>
+<p><b>Simple picture:</b> inside our house, everything is all-or-nothing. The moment we post a letter to someone else, we can't take it back, so we write down that we posted it and phone to check it arrived.</p>
+<div class="table-wrap"><table>
+<tr><th>Letter</th><th>What it means</th><th>Where we use it</th></tr>
+<tr><td><b>A</b>tomicity</td><td>All of it is saved, or none of it.</td><td>One <code>SaveChanges</code> writes the new status, the audit row, any status-check row and the outbox event. A crash halfway leaves none of them, so there's never a status change without its audit or its event (<code>PaymentInstructionsDbContext.SaveChangesAsync</code>). The claim (lock rows, mark them, save) is one transaction too (<code>ExecuteInTransactionAsync</code>).</td></tr>
+<tr><td><b>C</b>onsistency</td><td>The database refuses data that breaks the rules.</td><td>The unique indexes are rules, not just speed: one instruction per event, one live instruction per annuity, a reference that never repeats, one audit row per status version. Foreign keys to the status tables, a check that the outbox payload is valid JSON (<code>CK_OutboxMessage_PayloadIsJson</code>), and the state machine in the domain refuses moves that aren't allowed.</td></tr>
+<tr><td><b>I</b>solation</td><td>Two transactions running at once don't trip over each other.</td><td>SQL Server's default, <code>READ COMMITTED</code>, plus three tools on top: <code>UPDLOCK, READPAST</code> so two workers never claim the same row; the <code>RowVersion</code> so a save fails if someone changed the row since it was read; and the <code>sp_getapplock</code> so only one outbox publisher runs at a time.</td></tr>
+<tr><td><b>D</b>urability</td><td>Once committed, it survives a crash.</td><td>We store the Kafka offset only <b>after</b> the inbox row is committed, so a crash makes Kafka hand the message over again rather than lose it. A row is marked published only <b>after</b> Kafka confirms (<code>acks=all</code>).</td></tr>
+</table></div>
+<p><b>Where ACID stops, and what we use instead:</b></p>
+<ul>
+<li><b>The HTTP call to the Payment Service</b> can't be in our transaction. So: commit "Submitting + lease" <i>first</i>, then call, then commit the outcome. If we crash in between, the lease expires and reconciliation asks what happened.</li>
+<li><b>Database and Kafka</b> can't share one transaction. The <b>outbox</b> fixes that: the event is written in the same transaction as the change, and sent afterwards. It may be sent twice (at-least-once), so consumers ignore an <code>eventId</code> they've seen.</li>
+<li><b>Why not a distributed transaction (two-phase commit)?</b> The Payment Service doesn't offer one, Kafka doesn't take part in one, and it would make every payment wait on the slowest system. Idempotency plus reconciliation gives the same safety without it.</li>
+</ul>
+<p><b>If they push, "is it ACID or BASE?":</b> "ACID inside our database, BASE between services: each service is consistent on its own, and they agree with each other eventually, through the outbox and reconciliation."</p></details>
+
 <details><summary>Why is the job called "instruction submitter" and not "payment creator"?</summary>
 <p>Because it <b>doesn't create a payment</b>. It <b>submits an instruction</b>, and the Payment Service creates the payment. "Payment creator" would blur the service boundary: we own <b>instructions</b>, the Payment Service owns <b>payments</b>. The workers are named after what they do, as doer nouns: activation consumer, instruction creator, <b>instruction submitter</b>, <b>instruction reconciler</b>, outbox publisher, archive job.</p>
 <p><b>Where:</b> <code>Application.BackgroundJobs/InstructionSubmitterWorker.cs</code> and <code>InstructionReconcilerWorker.cs</code>; the names in <code>Domain.Observability/Metrics/WorkerNames.cs</code> (<code>instruction-submitter</code>, <code>instruction-reconciler</code>) are also the <b>audit actor</b> on each history row and the <code>worker</code> label on <code>worker_failures_total</code>. They were renamed from "submission worker" and "reconciliation worker" for consistency. Audit rows written before a rename keep the old actor name, which is why production systems rarely rename actor values.</p></details>
