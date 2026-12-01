@@ -909,6 +909,28 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>How is the service secured, end to end?</summary>
 <p>HTTP: callers get a Keycloak client-credentials token; the gateway checks issuer, audience, expiry and scope and rate-limits; the service checks the token again. Outgoing: our own token to the Payment Service, cached and refreshed early. Kafka: one SASL user per application, with ACLs (only the activation system may publish activations). SQL: the app login can read and write data but not change the schema. Secrets: Vault, one token and policy per application; nothing in config or images.</p></details>
 
+<details><summary>Before calling the Payment Service, do you get a token from Keycloak?</summary>
+<p><b>Say this:</b> "Yes, but not on every call. The service logs in to Keycloak as itself, with client credentials and a secret from Vault, and asks only for the scopes it needs. It caches the token and refreshes it 30 seconds before it expires. A handler adds it to every Payment Service call. If we can't get a token, nothing is sent, so it's a safe retry."</p>
+<p><b>Simple picture:</b> a staff access card. You collect it once in the morning and tap it at every door, and only the doors you're allowed through open. You don't go back to reception before every door.</p>
+<p><b>Step by step:</b></p>
+<ol>
+<li><b>Startup: the secret comes from Vault.</b> Our Keycloak client is <code>payment-instruction-service</code>. Its secret is blank in <code>appsettings.json</code> and read from Vault when the app starts.</li>
+<li><b>First call: ask Keycloak for a token</b> (OAuth2 client credentials, machine to machine, no user):
+<pre>POST /realms/annuities/protocol/openid-connect/token
+grant_type=client_credentials
+client_id=payment-instruction-service
+client_secret=&lt;from Vault&gt;
+scope=payments.submit payments.read</pre>
+Keycloak returns a signed JWT and how long it's valid (<code>expires_in</code>).</li>
+<li><b>Cache it.</b> <code>ClientCredentialsTokenProvider</code> reuses it until 30 s before expiry. If several calls need a new one at once, a lock (<code>SemaphoreSlim</code>) lets only one ask Keycloak; the others wait and share it.</li>
+<li><b>Attach it.</b> <code>BearerTokenHandler</code> sits in the <code>HttpClient</code> pipeline and adds <code>Authorization: Bearer &lt;token&gt;</code> to every request, next to the <code>Idempotency-Key</code>.</li>
+<li><b>The Payment Service checks it:</b> signed by our Keycloak, audience <code>payment-service</code>, and the right scope: <code>payments.submit</code> for <code>POST /payments</code>, <code>payments.read</code> for <code>GET /payments/{reference}</code>. No token or a bad one: 401. Valid token, wrong scope: 403.</li>
+</ol>
+<p><b>What if Keycloak is down?</b> No token, so the request is never sent (<code>TOKEN_UNAVAILABLE</code>). A submission goes back to Pending with a backoff wait; a status check counts as inconclusive and the instruction stays Unknown. Nothing was sent, so nothing can be paid twice.</p>
+<p><b>Why ask for scopes?</b> Least privilege. The token says exactly what we may do at the Payment Service (submit and read payments), nothing more, and Keycloak only grants a client the scopes it's been assigned.</p>
+<p><b>If they push, "why not fetch a token per call?":</b> "It would put Keycloak on the path of every payment: slower, more load, and one more thing that can fail. A cached token refreshed early gives the same security with one Keycloak call every few minutes."</p>
+<p><b>Don't mix it up with incoming calls:</b> callers of <i>our</i> API bring their own tokens, which the YARP gateway and then the service check (scopes <code>payment-instructions.read</code> / <code>.review</code>). The token above is only for <i>our</i> calls out to the Payment Service.</p></details>
+
 <details><summary>What's in the logs, and what's deliberately not?</summary>
 <p>In: the trace id, event id, instruction reference, status, attempt, error code, deploy version. Not in: names, ID numbers, bank details, or amounts combined with client ids, and never tokens. References let you find everything in the database (under its own access control) without the log itself holding personal data.</p></details>
 
