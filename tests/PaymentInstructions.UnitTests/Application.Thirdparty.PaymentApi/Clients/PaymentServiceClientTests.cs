@@ -68,10 +68,26 @@ public sealed class PaymentServiceClientTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.GatewayTimeout)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task SubmitAsync_ServerErrorThatMayFollowProcessing_IsUnknownSoItIsCheckedFirst(HttpStatusCode status)
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(status);
+
+        SubmissionOutcome outcome = await Client(handler).SubmitAsync(Submission, CancellationToken.None);
+
+        Assert.Equal(SubmissionOutcomeKind.Unknown, outcome.Kind);
+        Assert.Equal($"HTTP_{(int)status}", outcome.Code);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
     [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
     public async Task SubmitAsync_NotProcessedResponses_AreTransient(HttpStatusCode status)
     {
         StubHttpHandler handler = new StubHttpHandler().Respond(status);
