@@ -9,7 +9,7 @@ public sealed record PaymentServiceOptions
     [Required]
     public required Uri BaseAddress { get; init; }
 
-    /// <summary>Per attempt. Shorter than the submission lease, so only a crash lets the lease expire.</summary>
+    /// <summary>Per attempt. Shorter than the submission lease (renewed before each call), so only a crash lets the lease expire.</summary>
     public TimeSpan AttemptTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Retries for GET status only. POST is never retried in process.</summary>

@@ -39,7 +39,10 @@ public sealed class InboxMessage
 
     public Guid? PaymentInstructionId { get; private set; }
 
-    public static InboxMessage Receive(Guid? eventId, string topic, int partition, long offset, string payload, DateTime nowUtc)
+    /// <summary>The W3C trace context the activation arrived with, so the instruction joins the publisher's trace.</summary>
+    public string? TraceParent { get; private set; }
+
+    public static InboxMessage Receive(Guid? eventId, string topic, int partition, long offset, string payload, DateTime nowUtc, string? traceParent)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
         ArgumentNullException.ThrowIfNull(payload);
@@ -59,6 +62,7 @@ public sealed class InboxMessage
             Status = InboxMessageStatus.Received,
             NextAttemptAtUtc = nowUtc,
             ReceivedAtUtc = nowUtc,
+            TraceParent = traceParent,
         };
     }
 

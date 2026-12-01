@@ -23,6 +23,9 @@ internal static class SecuritySetup
             .AddPolicy(AuthorizationPolicies.StatusRead, policy => policy
                 .RequireAuthenticatedUser()
                 .RequireAssertion(context => ScopeClaim.HasScope(context.User, GatewayScopes.StatusRead)))
+            .AddPolicy(AuthorizationPolicies.ManualReview, policy => policy
+                .RequireAuthenticatedUser()
+                .RequireAssertion(context => ScopeClaim.HasScope(context.User, GatewayScopes.ManualReview)))
             .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
         return services;

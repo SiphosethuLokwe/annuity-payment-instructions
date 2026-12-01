@@ -13,7 +13,7 @@ This page answers the brief section by section. Each answer is short and points 
 | Source code | `src/`: .NET 10, Clean Architecture in the TFG project layout |
 | Basic instructions for running it | [README.md](../README.md): `cp .env.example .env`, then `docker compose up --build -d` |
 | Architecture / design diagram | Below, and [architecture.md](architecture.md) sections 3, 5, 6, 7 |
-| Automated tests | `tests/`: **338 tests** (219 unit, 49 integration against real SQL Server, 46 mock Payment Service, 24 gateway), plus `promtool` tests for the alert rules |
+| Automated tests | `tests/`: **391 tests** (256 unit, 62 integration against real SQL Server, 46 mock Payment Service, 27 gateway), plus `promtool` tests for the alert rules |
 | Assumptions | Section 6 below; [architecture.md §15](architecture.md#15-assumptions) |
 | How AI was used | [AI-USAGE.md](../AI-USAGE.md), including where I changed or rejected its output |
 
@@ -88,6 +88,7 @@ flowchart LR
 | `RejectedInboxMessage` | Dead-letter store: rejected activations, with payload and reason | Same unique keys, so a redelivered rejected message is still recognised as a duplicate |
 | `PaymentInstruction` | One row per instruction: status, attempts, lease, next attempt time, external id | Unique `Reference`; unique `SourceEventId`; **at most one active instruction per annuity** (a filtered unique index); `RowVersion` |
 | `PaymentInstructionAudit` | Append-only history: from, to, who, when, why, trace id | Unique `(PaymentInstructionId, StatusVersion)` |
+| `PaymentInstructionStatusCheck` | Append-only: every inconclusive status check (attempt, outcome code, who, when, trace id). These change no status, so they have no audit row | Written in the same save as the new attempt count |
 | `OutboxMessage` | Events waiting to be published | `ISJSON` check; written in the same transaction as the status change |
 | `archive.*` | Finished inbox, rejected and outbox rows, moved nightly | Keeps the working tables small |
 | Status lookup tables | `TINYINT` ids with names, and views for SSMS | Foreign keys, so a status value can't be invalid |
@@ -96,9 +97,9 @@ flowchart LR
 **Inbox → state machine → transactional outbox**, with **reconciliation** for unknown outcomes:
 1. **Consume:** save to the inbox, then store the Kafka offset. A crash in between means Kafka redelivers, and the unique index absorbs the duplicate.
 2. **Create:** validate (FluentValidation) and check eligibility. Then, in one transaction: insert the instruction (`Pending`, reference `P-12345`), the audit row and the outbox event, and mark the inbox row `Processed`. A rejection moves the message to `RejectedInboxMessage` in the same save as its rejection event.
-3. **Submit:** claim due rows (`UPDLOCK, READPAST`), set them to `Submitting` with a 30 s lease, and commit. Only then call the Payment Service, with the reference as the idempotency key.
+3. **Submit:** claim due rows (`UPDLOCK, READPAST`), set them to `Submitting` with a 30 s lease, and commit. The batch is sent one at a time, so just before each call the lease is renewed and saved; only then call the Payment Service, with the reference as the idempotency key.
 4. **Reconcile:** for `Unknown` rows and expired leases, ask the Payment Service what happened. Act on the answer, never on a guess.
-5. **Publish:** the outbox publisher sends saved events to Kafka in order, then marks them published.
+5. **Publish:** the outbox publisher sends saved events to Kafka in order, then marks them published. Only one replica publishes at a time (a SQL Server application lock held by the publishing transaction), so events for one instruction can't overtake each other.
 
 ### How state is managed
 One state machine in the domain model (`PaymentInstruction`):
@@ -110,18 +111,19 @@ One state machine in the domain model (`PaymentInstruction`):
 - Invalid transitions throw. `Succeeded` and `Failed` are final.
 - Every transition increments `StatusVersion` and writes an audit row and an outbox event **in the same `SaveChanges`**. The status, its history and its event can't disagree.
 - `RowVersion` (optimistic concurrency) stops two processes overwriting each other's update.
-- The lease (`LeaseExpiresAtUtc`) covers the slow HTTP call after the claim commits. If the worker dies mid-call, the lease expires and reconciliation takes over. It never resends blindly.
+- The lease (`LeaseExpiresAtUtc`) covers the slow HTTP call after the claim commits. It is renewed and saved just before each call, so instruction 20 in a slow batch still has a full lease when it is sent. If the reconciler took the row meanwhile, that save fails on `RowVersion` and the instruction is not sent. If the worker dies mid-call, the lease expires and reconciliation takes over. It never resends blindly.
 
 ### Retries, timeouts and failures
 | What happens | What the service does |
 |---|---|
 | `2xx` accepted | `Succeeded`; store the external payment id |
 | `4xx` business rejection | `Failed` (final); store the reason code |
-| `5xx`, 429, 408, token unavailable, circuit open | `Pending` again with backoff (`min(2^n × 10 s, 15 min)` + 20% jitter). The key makes the resend safe. |
-| **Timeout, dropped connection, 409 key reused, unreadable answer** | **`Unknown`**: reconcile; never assume |
+| `503`, 429, 408, 401/403, token unavailable, circuit open | `Pending` again with backoff (`min(2^n × 10 s, 15 min)` + 20% jitter). These mean the request was not processed. |
+| **Timeout, dropped connection, 409 key reused, unreadable answer, `500`/`502`/`504` (any 5xx but 503), success without a payment id** | **`Unknown`**: reconcile; never assume. A 504 from a proxy or a 500 after the commit can follow a payment that went through. |
 | Worker crashes mid-call | Lease expires → `Unknown` → reconcile |
 | Eligibility service down | The inbox row stays `Received` with backoff; after 5 attempts it's `Failed`, with an alert |
 | Any limit reached (5 submissions, 10 status checks) | `ManualReview` and an alert. **No endless retries.** |
+| Operator resolves `ManualReview` | `POST /api/v1/payment-instructions/{id}/review` (scope `payment-instructions.review`): `Resend` → `Pending` with fresh attempts, `MarkSucceeded` with the provider's payment id, or `Cancel`. Audited with the operator and reason. |
 
 The HTTP pipeline (Polly) has a 5 s attempt timeout and a circuit breaker, and **no in-process retry on `POST`**. A retried POST would hide an unknown outcome, so retries happen at the workflow level, after the state is recorded.
 
@@ -137,7 +139,7 @@ The HTTP pipeline (Polly) has a 5 s attempt timeout and a circuit breaker, and *
 | Interaction with a mock Payment Service | `Application.Thirdparty.PaymentApi` client; `src/MockPaymentService` with fault modes (`success`, `reject`, `unavailable`, `slow`, `process-then-timeout`, `status-unavailable`) | 46 mock tests; end-to-end tests against the real mock |
 | Payment status handling | The state machine in `Domain.Entities/PaymentInstruction.cs`; `SubmitDueInstructionsHandler`, `ReconcileInstructionsHandler` | Unit tests on every transition |
 | Failure handling | Outcome classification, backoff, limits, lease, circuit breaker | `PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview`, `ReconcileDueAsync_SubmittingWithExpiredLease_TreatsItAsUnknownAndChecks` |
-| Automated tests | `tests/` mirrors `src/` | `dotnet test`: 338 passing |
+| Automated tests | `tests/` mirrors `src/` | `dotnet test`: 391 passing |
 
 **On Java/Spring Boot:** I used .NET 10 because it's what I build and support in production, so I can defend every line. The patterns are framework-independent: [architecture.md §13](architecture.md#13-technology-choices) maps each choice to its Spring equivalent (Spring Kafka, Resilience4j, Spring Data JPA, Flyway, Spring Cloud Gateway, Micrometer).
 
@@ -181,7 +183,7 @@ If the status check says the Payment Service **never received it**, the instruct
 |---|---|
 | **Logging** | Serilog, structured JSON to stdout. Each line carries the trace id, `EventId` or `InstructionReference`, status, attempt and deploy version. No names, bank details, or amounts combined with client ids. |
 | **Metrics** | Prometheus at `/metrics` (internal only): `instructions_by_status`, `submissions_total{outcome}`, `reconciliations_total{outcome}` (including `lease_expired`), `oldest_unknown_age_seconds`, `manual_review_total`, `payment_service_request_duration_seconds`, `circuit_breaker_open`, `outbox_oldest_unpublished_age_seconds`, `worker_failures_total{worker}`, `archive_last_success_timestamp_seconds`, inbox counters. Every failure series starts at 0, so alerts work from the first failure. |
-| **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient, with a span per worker run. **The trace id is stored on each audit row**, so a database record leads straight to its trace (Jaeger locally). |
+| **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient, with a span per worker run and one per instruction step. The activation's W3C `traceparent` header is kept on the inbox row and the instruction, and creation, submission and reconciliation each run under it, so **one instruction has one trace id from activation to final status**. That trace id is on every audit and status-check row, and status events carry `traceparent` on to consumers (Jaeger locally). |
 | **Alerting** | 8 Prometheus rules in `monitoring/`, each tested with `promtool`: instruction in `ManualReview`; oldest `Unknown` > 15 min; submission failure rate > 20%; circuit open > 5 min; outbox backlog > 5 min; activations rejected or failed; archive not run in 26 h; a worker failing repeatedly. Each alert says where to look. |
 | **Health** | `/health/live` (process up) and `/health/ready` (SQL Server and Kafka reachable). Used by Compose health checks, and by Kubernetes probes in production. |
 | **Sensitive information** | No secret in code, config or images: Vault, with one token and policy per application. OAuth2 client credentials (Keycloak). Gateway plus re-validation in the service. Kafka SASL users with least-privilege ACLs (only the activation system can publish activations). The app's database login can only read and write data. `BankAccountId` is a reference, never an account number. Tokens are never logged. |
@@ -190,7 +192,7 @@ If the status check says the Payment Service **never received it**, the instruct
 1. **What's affected:** references and statuses: `instructions_by_status`, the `ManualReview` list, rejected activations.
 2. **Since when:** the audit history with timestamps, and the alert's start time.
 3. **What the Payment Service did:** HTTP status codes, latency, error codes, circuit-breaker state.
-4. **What we did:** attempt counts, next attempt time, last error code, and the trace of that exact run, from the audit row's trace id.
+4. **What we did:** attempt counts, next attempt time, last error code, every inconclusive status check (`vw_PaymentInstructionStatusCheck`), and the whole trace of the instruction, from the trace id on any of its audit rows.
 5. **What came in:** the original activation message, untouched, in the inbox, the rejected table or the archive.
 6. **What changed:** the deploy version (on every log line) and configuration.
 
@@ -210,7 +212,7 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 ### What I would change before production
 - **Security hardening:** TLS everywhere (`SASL_SSL` with SCRAM or OAUTHBEARER for Kafka, mTLS between services), Vault HA with Kubernetes auth and secret rotation, and the organisation's identity provider.
 - **A real eligibility integration,** with a contract test against the annuity team's API.
-- **An operator screen** for `ManualReview` and `Failed` rows: retry or close, with a reason, audited. Today an operator needs SQL.
+- **An operator screen** on top of the review endpoint (today it is `scripts/review.sh` or a raw `POST`), with four-eyes approval for `MarkSucceeded` and `Resend`, and a way to act on `Failed` rows too.
 - **A daily reconciliation against the Payment Service's settlement report,** as a second safety net independent of the status API.
 - **A schema registry** for the events, and a CI pipeline (build, tests, `promtool`, image scan) before any deployment.
 - **Load and chaos testing:** kill workers mid-call, and slow the database.

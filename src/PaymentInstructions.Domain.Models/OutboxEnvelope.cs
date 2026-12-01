@@ -15,4 +15,6 @@ public sealed record OutboxEnvelope
     public required string Payload { get; init; }
 
     public required DateTime CreatedAtUtc { get; init; }
+
+    public required string? TraceParent { get; init; }
 }

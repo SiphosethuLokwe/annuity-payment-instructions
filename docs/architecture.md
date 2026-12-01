@@ -47,7 +47,7 @@ flowchart TD
     s3 -- yes --> s4 --> s5 --> s6
     s6 -- success --> ok
     s6 -- business rejection --> fail
-    s6 -- unavailable or 5xx --> retry
+    s6 -- 503 or refused --> retry
     retry -- yes --> wait --> s5
     retry -- no --> manual
     s6 -- timeout --> unknown --> s8
@@ -444,8 +444,8 @@ stateDiagram-v2
     Pending --> Submitting: worker claims it (lease)
     Submitting --> Succeeded: Payment Service says succeeded
     Submitting --> Failed: business rejection (4xx, not retryable)
-    Submitting --> Pending: transient error (5xx, unavailable), attempts left, backoff
-    Submitting --> Unknown: TIMEOUT, outcome not known
+    Submitting --> Pending: not processed (503, 429, refused), attempts left, backoff
+    Submitting --> Unknown: timeout, 500/502/504, outcome not known
     Submitting --> Unknown: lease expired (crash mid-call)
     Submitting --> ManualReview: transient error, attempts exhausted
     Unknown --> Succeeded: status query finds it succeeded
@@ -453,15 +453,17 @@ stateDiagram-v2
     Unknown --> Pending: status query says "never received", safe to resend
     Unknown --> Unknown: status query itself fails, backoff
     Unknown --> ManualReview: reconciliation attempts exhausted
-    ManualReview --> Pending: operator retries after investigation
-    ManualReview --> Failed: operator closes it
+    ManualReview --> Pending: operator decides Resend (same reference)
+    ManualReview --> Succeeded: operator decides MarkSucceeded (provider payment id)
+    ManualReview --> Cancelled: operator decides Cancel
     Succeeded --> [*]
     Failed --> [*]
+    Cancelled --> [*]
 ```
 
-- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`). If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
+- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`), renewed and saved just before each call so a slow batch can't let a later instruction's lease expire while it waits its turn. If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
-- `Succeeded` and `Failed` are final. `ManualReview` waits for a person.
+- `Succeeded`, `Failed` and `Cancelled` are final. `ManualReview` waits for a person, who resolves it with `POST /api/v1/payment-instructions/{id}/review` (scope `payment-instructions.review`, held only by the `operations-console` client).
 
 The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created) or `Failed` (eligibility couldn't be reached after the attempt limit; alert). A rejected message (invalid, not eligible, already active, malformed) has no inbox status: it moves to `RejectedInboxMessage` in the same save as its rejection event.
 
@@ -536,7 +538,8 @@ sequenceDiagram
 | `2xx` succeeded | `Succeeded`, store the external payment id |
 | `2xx` failed / `4xx` business rejection | `Failed` (final), store the reason code |
 | `409` "already processed with this key" | Treat as the original result (query it) |
-| `5xx`, connection refused, circuit open | `Pending` again with backoff (not processed, or the key makes a resend safe) |
+| `503`, 429, connection refused, circuit open | `Pending` again with backoff (not processed) |
+| `500`, `502`, `504` (any 5xx but 503) | `Unknown`: the payment may have gone through (a proxy timed out, or the service failed after committing), so check before resending |
 | **Timeout / connection dropped after sending** | **`Unknown`**: reconcile, never assume |
 
 ### 7.4 The consumer's own failure handling
@@ -568,6 +571,8 @@ Every status change has to do two things: **save** the new status in the databas
 
 ### 9.2 The solution
 Don't publish directly. Write a row into the `OutboxMessage` table **in the same transaction** as the status change, so both are saved or neither is. A separate background job, the **outbox publisher**, reads unsent rows and publishes them.
+
+Only one replica publishes at a time. Each run opens a transaction and takes the SQL Server application lock `PaymentInstructions.OutboxPublisher` (`sp_getapplock`, owned by the transaction, timeout 0); a replica that can't get it skips the run. Row-level claims with `READPAST`, as the other workers use, would let a second replica skip a locked event and publish the next event for the same instruction first. Each outbox row also stores the W3C `traceparent` of the change, and the publisher sends it as a Kafka header.
 
 ### 9.3 When an outbox row is saved: on every status change, and at no other time
 | When | Status change saved | Outbox row saved in the same transaction |
@@ -748,7 +753,7 @@ At startup the service resolves configuration values of the form `VAULT:<path>:<
 |---|---|
 | **Logging** | Serilog, structured JSON to stdout. Every line carries `TraceId`, `EventId` or `InstructionReference`, `Status`, `Attempt`. Never names, bank details or amounts with client IDs. |
 | **Metrics** | prometheus-net, `/metrics`. `inbox_messages_received_total{outcome}` (saved, duplicate), `inbox_messages_processed_total{outcome}` (created, rejected, failed), `instructions_by_status` (gauge), `submissions_total{outcome}`, `oldest_unknown_age_seconds`, `manual_review_total`, `payment_service_request_duration_seconds`, `circuit_breaker_open`, `outbox_oldest_unpublished_age_seconds`, `outbox_publish_failures_total`, `archive_rows_moved_total{table}`, `archive_last_success_timestamp_seconds`, `worker_failures_total{worker}`. Consumer lag is visible in Kafka UI; in production it comes from a Kafka exporter. |
-| **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient; a span per worker iteration; the trace id is saved on the audit row, so a database record leads straight to its trace. Exported to Jaeger (optional Compose profile). |
+| **Tracing** | OpenTelemetry for ASP.NET Core, HttpClient and SqlClient; a span per worker iteration and one per instruction step. The activation's `traceparent` header is kept on the inbox row and the instruction, and creation, submission and reconciliation run under it, so an instruction has one trace id from activation to final status. That id is saved on every audit and status-check row; status events carry `traceparent` on. Exported to Jaeger (optional Compose profile). |
 | **Alerting** (Prometheus rules in `monitoring/`, with `promtool` tests) | Any instruction in `ManualReview` · oldest `Unknown` older than 15 min · submission failure rate over 20% for 10 min · circuit open more than 5 min · oldest unpublished outbox row older than 5 min · any activation rejected (moved to `RejectedInboxMessage`) or inbox row `Failed` · archive job not successful in 26 h · worker iterations failing repeatedly. In production also: consumer lag growing, readiness failing, a spike in `401`/`403` at the gateway. |
 | **Health** | `/health/live` (process up) and `/health/ready` (SQL Server and Kafka reachable), used by Compose health checks and, in production, Kubernetes probes. |
 | **Sensitive data** | Tokens and SASL logins everywhere (section 11); secrets in Vault; least-privilege database and Kafka users; `BankAccountId` is a reference, never an account number; tokens never logged. |

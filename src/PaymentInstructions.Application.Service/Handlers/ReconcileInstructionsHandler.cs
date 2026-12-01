@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
+using PaymentInstructions.Application.Service.Tracing;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Interfaces;
@@ -42,6 +44,8 @@ public sealed class ReconcileInstructionsHandler(
         int reconciled = 0;
         foreach (PaymentInstruction instruction in claimed)
         {
+            using Activity? activity = InstructionTracing.Start(InstructionTracing.ReconcileOperation, instruction.TraceParent);
+            activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
                 await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);
@@ -100,9 +104,14 @@ public sealed class ReconcileInstructionsHandler(
 
         switch (lookup.Kind)
         {
-            case StatusLookupKind.Succeeded:
-                instruction.MarkSucceeded(lookup.ExternalPaymentId ?? lookup.Code, nowUtc, Actor);
+            case StatusLookupKind.Succeeded when !string.IsNullOrWhiteSpace(lookup.ExternalPaymentId):
+                instruction.MarkSucceeded(lookup.ExternalPaymentId, nowUtc, Actor);
                 metrics.RecordReconciliation(MetricOutcomes.Succeeded);
+                break;
+            case StatusLookupKind.Succeeded:
+                logger.LogWarning("Payment Service reported {InstructionReference} paid without a payment id; it stays Unknown", instruction.Reference);
+                instruction.MarkReconciliationInconclusive(PaymentInstruction.MissingPaymentIdErrorCode, nowUtc, nowUtc + backoff.DelayFor(instruction.ReconciliationAttempts + 1), _options.MaxReconciliationAttempts, Actor);
+                metrics.RecordReconciliation(MetricOutcomes.Inconclusive);
                 break;
             case StatusLookupKind.Failed:
                 instruction.MarkFailed(lookup.Code, nowUtc, Actor);

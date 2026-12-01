@@ -29,6 +29,8 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
 
     internal DbSet<PaymentInstructionAudit> Audit => Set<PaymentInstructionAudit>();
 
+    internal DbSet<PaymentInstructionStatusCheck> StatusChecks => Set<PaymentInstructionStatusCheck>();
+
     public override int SaveChanges(bool acceptAllChangesOnSuccess) =>
         throw new NotSupportedException("Use SaveChangesAsync.");
 
@@ -36,7 +38,7 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
     {
         List<PaymentInstruction> changedInstructions = [.. ChangeTracker.Entries<PaymentInstruction>()
             .Select(e => e.Entity)
-            .Where(i => i.RecordedTransitions.Count > 0)];
+            .Where(i => i.RecordedTransitions.Count > 0 || i.RecordedChecks.Count > 0)];
         List<RejectedInboxMessage> newlyRejected = [.. ChangeTracker.Entries<RejectedInboxMessage>()
             .Where(e => e.State == EntityState.Added)
             .Select(e => e.Entity)];
@@ -57,7 +59,11 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
             throw new DuplicateKeyException("A unique index refused the change.", ex);
         }
 
-        changedInstructions.ForEach(i => i.ClearRecordedTransitions());
+        changedInstructions.ForEach(i =>
+        {
+            i.ClearRecordedTransitions();
+            i.ClearRecordedChecks();
+        });
         return written;
     }
 
@@ -73,6 +79,7 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
     private void AddAuditAndOutboxRows(List<PaymentInstruction> changedInstructions, List<RejectedInboxMessage> newlyRejected)
     {
         string? traceId = Activity.Current?.TraceId.ToHexString();
+        string? traceParent = Activity.Current?.Id;
 
         foreach (PaymentInstruction instruction in changedInstructions)
         {
@@ -89,13 +96,26 @@ public sealed class PaymentInstructionsDbContext(DbContextOptions<PaymentInstruc
                     TraceId = traceId,
                     OccurredAtUtc = transition.OccurredAtUtc,
                 });
-                OutboxMessages.Add(OutboxMessageFactory.StatusChanged(instruction, transition, _topics));
+                OutboxMessages.Add(OutboxMessageFactory.StatusChanged(instruction, transition, _topics, traceParent));
+            }
+
+            foreach (StatusCheck check in instruction.RecordedChecks)
+            {
+                StatusChecks.Add(new PaymentInstructionStatusCheck
+                {
+                    PaymentInstructionId = instruction.Id,
+                    Attempt = check.Attempt,
+                    OutcomeCode = check.OutcomeCode.Length > 100 ? check.OutcomeCode[..100] : check.OutcomeCode,
+                    Actor = check.Actor,
+                    TraceId = traceId,
+                    CheckedAtUtc = check.CheckedAtUtc,
+                });
             }
         }
 
         foreach (RejectedInboxMessage rejected in newlyRejected)
         {
-            OutboxMessages.Add(OutboxMessageFactory.Rejected(rejected, _topics));
+            OutboxMessages.Add(OutboxMessageFactory.Rejected(rejected, _topics, traceParent));
         }
     }
 }

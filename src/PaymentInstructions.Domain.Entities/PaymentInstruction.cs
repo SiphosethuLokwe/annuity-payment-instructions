@@ -15,8 +15,10 @@ public sealed class PaymentInstruction
     public const int MinPaymentDay = 1;
     public const int MaxPaymentDay = 28;
     public const string LeaseExpiredErrorCode = "LEASE_EXPIRED";
+    public const string MissingPaymentIdErrorCode = "MISSING_PAYMENT_ID";
 
     private readonly List<StatusTransition> _recordedTransitions = [];
+    private readonly List<StatusCheck> _recordedChecks = [];
 
     private PaymentInstruction()
     {
@@ -58,6 +60,9 @@ public sealed class PaymentInstruction
 
     public string? LastErrorCode { get; private set; }
 
+    /// <summary>W3C trace context from the activation, so submission and reconciliation join the same trace.</summary>
+    public string? TraceParent { get; private set; }
+
     public DateTime CreatedAtUtc { get; private set; }
 
     public DateTime UpdatedAtUtc { get; private set; }
@@ -67,6 +72,8 @@ public sealed class PaymentInstruction
     public bool IsFinal => Status is PaymentInstructionStatus.Succeeded or PaymentInstructionStatus.Failed or PaymentInstructionStatus.Cancelled;
 
     public IReadOnlyList<StatusTransition> RecordedTransitions => _recordedTransitions;
+
+    public IReadOnlyList<StatusCheck> RecordedChecks => _recordedChecks;
 
     public static PaymentInstruction Create(NewPaymentInstruction details, DateTime nowUtc, string actor)
     {
@@ -101,6 +108,7 @@ public sealed class PaymentInstruction
             Frequency = details.Frequency,
             PaymentDay = details.PaymentDay,
             BankAccountId = details.BankAccountId,
+            TraceParent = details.TraceParent,
             NextAttemptAtUtc = nowUtc,
             CreatedAtUtc = nowUtc,
         };
@@ -116,6 +124,19 @@ public sealed class PaymentInstruction
         SubmissionAttempts++;
         LeaseExpiresAtUtc = nowUtc + lease;
         MoveTo(PaymentInstructionStatus.Submitting, $"Submission attempt {SubmissionAttempts}", actor, nowUtc);
+    }
+
+    /// <summary>
+    /// Restarts the lease just before the call, so it covers the call however long the batch took to reach this
+    /// instruction. Taking back a lease that has already expired is safe only because the save checks RowVersion:
+    /// if the reconciler has touched the row since it was claimed, the save fails and nothing is sent.
+    /// </summary>
+    public void RenewLease(DateTime nowUtc, TimeSpan lease)
+    {
+        EnsureStatus(PaymentInstructionStatus.Submitting, PaymentInstructionStatus.Submitting);
+
+        LeaseExpiresAtUtc = nowUtc + lease;
+        UpdatedAtUtc = nowUtc;
     }
 
     public void MarkSucceeded(string externalPaymentId, DateTime nowUtc, string actor)
@@ -206,6 +227,13 @@ public sealed class PaymentInstruction
 
         ReconciliationAttempts++;
         LastErrorCode = errorCode;
+        _recordedChecks.Add(new StatusCheck
+        {
+            Attempt = ReconciliationAttempts,
+            OutcomeCode = errorCode,
+            Actor = actor,
+            CheckedAtUtc = nowUtc,
+        });
 
         if (ReconciliationAttempts >= maxReconciliationAttempts)
         {
@@ -220,17 +248,46 @@ public sealed class PaymentInstruction
     /// <summary>Keeps a claimed row away from other workers while it is being processed, without a status change.</summary>
     public void Defer(DateTime untilUtc) => NextAttemptAtUtc = untilUtc;
 
-    public void ReturnToPendingAfterReview(DateTime nowUtc, string actor)
+    /// <summary>
+    /// Operator decision: send again with the same reference (so the same Idempotency-Key). Attempts restart, so
+    /// the normal limits apply again and a further failure comes back to a person, never an endless loop. Only
+    /// safe once the operator has confirmed with the provider that it was not paid.
+    /// </summary>
+    public void ResendAfterReview(string reason, DateTime nowUtc, string actor)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         EnsureStatus(PaymentInstructionStatus.Pending, PaymentInstructionStatus.ManualReview);
 
         SubmissionAttempts = 0;
         ReconciliationAttempts = 0;
         NextAttemptAtUtc = nowUtc;
-        MoveTo(PaymentInstructionStatus.Pending, "Returned to pending after manual review", actor, nowUtc);
+        MoveTo(PaymentInstructionStatus.Pending, $"Manual review: resend. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>Operator decision: the provider confirmed the payment (for example on its settlement report).</summary>
+    public void MarkSucceededAfterReview(string externalPaymentId, string reason, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(externalPaymentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureStatus(PaymentInstructionStatus.Succeeded, PaymentInstructionStatus.ManualReview);
+
+        ExternalPaymentId = externalPaymentId;
+        LastErrorCode = null;
+        MoveTo(PaymentInstructionStatus.Succeeded, $"Manual review: confirmed paid. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>Operator decision: this instruction will not be paid. Frees the annuity for a new instruction.</summary>
+    public void CancelAfterReview(string reason, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.ManualReview);
+
+        MoveTo(PaymentInstructionStatus.Cancelled, $"Manual review: cancelled. {reason}", actor, nowUtc);
     }
 
     public void ClearRecordedTransitions() => _recordedTransitions.Clear();
+
+    public void ClearRecordedChecks() => _recordedChecks.Clear();
 
     private void EnsureStatus(PaymentInstructionStatus target, params PaymentInstructionStatus[] allowedFrom)
     {

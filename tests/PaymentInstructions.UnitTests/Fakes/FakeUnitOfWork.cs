@@ -9,6 +9,8 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
 {
     public List<(string Reference, StatusTransition Transition)> SavedTransitions { get; } = [];
 
+    public List<(string Reference, StatusCheck Check)> SavedChecks { get; } = [];
+
     public int SaveCount { get; private set; }
 
     public int DiscardCount { get; private set; }
@@ -41,7 +43,9 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
         foreach (PaymentInstruction instruction in instructions.Instructions)
         {
             SavedTransitions.AddRange(instruction.RecordedTransitions.Select(t => (instruction.Reference, t)));
+            SavedChecks.AddRange(instruction.RecordedChecks.Select(c => (instruction.Reference, c)));
             instruction.ClearRecordedTransitions();
+            instruction.ClearRecordedChecks();
         }
 
         SavedRejections.AddRange(inbox.NewlyRejected);

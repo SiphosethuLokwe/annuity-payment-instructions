@@ -39,6 +39,11 @@ internal sealed class KafkaEventPublisher : IEventPublisher, IDisposable
             },
         };
 
+        if (envelope.TraceParent is { Length: > 0 } traceParent)
+        {
+            message.Headers.Add(KafkaHeaders.TraceParent, Encoding.UTF8.GetBytes(traceParent));
+        }
+
         try
         {
             DeliveryResult<string, string> result = await _producer.ProduceAsync(envelope.Topic, message, cancellationToken);

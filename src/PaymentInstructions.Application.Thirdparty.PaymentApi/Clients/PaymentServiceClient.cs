@@ -16,8 +16,8 @@ namespace PaymentInstructions.Application.Thirdparty.PaymentApi.Clients;
 
 /// <summary>
 /// Calls the external Payment Service and classifies every outcome. The rule that matters: an outcome that
-/// might mean "processed" (timeout, dropped connection, 409) is Unknown, never a failure, so nothing is
-/// resent before the status has been checked.
+/// might mean "processed" (timeout, dropped connection, 409, and any 5xx except 503) is Unknown, never a
+/// failure, so nothing is resent before the status has been checked.
 /// </summary>
 internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionMetrics metrics, ILogger<PaymentServiceClient> logger) : IPaymentServiceClient
 {
@@ -160,12 +160,20 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
             return Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Http(status));
         }
 
-        // Not processed: our token was refused, the service throttled us, or it failed before acting.
-        // Resending later with the same Idempotency-Key is safe.
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
-            || (int)status >= 500)
+        // Not processed: our token was refused, we were throttled, the server gave up waiting for our request,
+        // or the service said it is unavailable (503 is refused before any work starts). Resending later is safe.
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.RequestTimeout
+            or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
         {
             return Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.Http(status));
+        }
+
+        // Any other 5xx can arrive after the payment was made: a 504 from a proxy that stopped waiting while the
+        // service carried on, a 502 when the service crashed after saving, a 500 thrown after the commit. So the
+        // status is checked before anything is resent.
+        if ((int)status >= 500)
+        {
+            return Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Http(status));
         }
 
         return Submission(SubmissionOutcomeKind.Rejected, PaymentServiceOutcomeCodes.Http(status));

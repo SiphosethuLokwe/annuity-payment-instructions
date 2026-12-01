@@ -10,7 +10,7 @@ internal static class OutboxMessageFactory
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static OutboxMessage StatusChanged(PaymentInstruction instruction, StatusTransition transition, KafkaTopicOptions topics)
+    public static OutboxMessage StatusChanged(PaymentInstruction instruction, StatusTransition transition, KafkaTopicOptions topics, string? traceParent)
     {
         Guid eventId = Guid.CreateVersion7();
         PaymentInstructionStatusChangedV1 payload = new()
@@ -33,10 +33,11 @@ internal static class OutboxMessageFactory
             EventType = EventTypes.PaymentInstructionStatusChanged,
             Payload = JsonSerializer.Serialize(payload, JsonOptions),
             CreatedAtUtc = transition.OccurredAtUtc,
+            TraceParent = traceParent,
         };
     }
 
-    public static OutboxMessage Rejected(RejectedInboxMessage rejection, KafkaTopicOptions topics)
+    public static OutboxMessage Rejected(RejectedInboxMessage rejection, KafkaTopicOptions topics, string? traceParent)
     {
         Guid eventId = Guid.CreateVersion7();
         PaymentInstructionRejectedV1 payload = new()
@@ -57,6 +58,7 @@ internal static class OutboxMessageFactory
             EventType = EventTypes.PaymentInstructionRejected,
             Payload = JsonSerializer.Serialize(payload, JsonOptions),
             CreatedAtUtc = rejection.RejectedAtUtc,
+            TraceParent = traceParent,
         };
     }
 }

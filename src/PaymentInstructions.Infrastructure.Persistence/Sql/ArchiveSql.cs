@@ -11,9 +11,9 @@ internal static class ArchiveSql
         "DELETE TOP (@batchSize) FROM [dbo].[InboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[Partition], DELETED.[Offset], DELETED.[Payload], " +
         "DELETED.[StatusId], DELETED.[LastErrorCode], " +
-        "DELETED.[ProcessingAttempts], DELETED.[ReceivedAtUtc], DELETED.[ProcessedAtUtc], DELETED.[PaymentInstructionId] " +
+        "DELETED.[ProcessingAttempts], DELETED.[ReceivedAtUtc], DELETED.[ProcessedAtUtc], DELETED.[PaymentInstructionId], DELETED.[TraceParent] " +
         "INTO [archive].[InboxMessage] ([Id], [EventId], [Topic], [Partition], [Offset], [Payload], [StatusId], " +
-        "[LastErrorCode], [ProcessingAttempts], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId]) " +
+        "[LastErrorCode], [ProcessingAttempts], [ReceivedAtUtc], [ProcessedAtUtc], [PaymentInstructionId], [TraceParent]) " +
         "WHERE [StatusId] = 2 AND [ProcessedAtUtc] < @olderThanUtc";
 
     public const string ArchiveRejectedBatch =
@@ -28,7 +28,7 @@ internal static class ArchiveSql
     public const string ArchiveOutboxBatch =
         "DELETE TOP (@batchSize) FROM [dbo].[OutboxMessage] " +
         "OUTPUT DELETED.[Id], DELETED.[EventId], DELETED.[Topic], DELETED.[MessageKey], DELETED.[EventType], DELETED.[Payload], " +
-        "DELETED.[CreatedAtUtc], DELETED.[PublishedAtUtc], DELETED.[PublishAttempts] " +
-        "INTO [archive].[OutboxMessage] ([Id], [EventId], [Topic], [MessageKey], [EventType], [Payload], [CreatedAtUtc], [PublishedAtUtc], [PublishAttempts]) " +
+        "DELETED.[CreatedAtUtc], DELETED.[PublishedAtUtc], DELETED.[PublishAttempts], DELETED.[TraceParent] " +
+        "INTO [archive].[OutboxMessage] ([Id], [EventId], [Topic], [MessageKey], [EventType], [Payload], [CreatedAtUtc], [PublishedAtUtc], [PublishAttempts], [TraceParent]) " +
         "WHERE [PublishedAtUtc] IS NOT NULL AND [PublishedAtUtc] < @olderThanUtc";
 }

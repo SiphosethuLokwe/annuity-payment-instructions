@@ -17,6 +17,9 @@ public sealed class OutboxMessage
 
     public required DateTime CreatedAtUtc { get; init; }
 
+    /// <summary>W3C trace context of the change, sent as the traceparent header so consumers continue the trace.</summary>
+    public required string? TraceParent { get; init; }
+
     public DateTime? PublishedAtUtc { get; set; }
 
     public int PublishAttempts { get; set; }

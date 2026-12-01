@@ -5,6 +5,19 @@
   "sslRequired": "none",
   "clientScopes": [
     {
+      "name": "payment-instructions.review",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" },
+      "protocolMappers": [
+        {
+          "name": "audience-payment-instruction-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "payment-instruction-api", "access.token.claim": "true", "id.token.claim": "false" }
+        }
+      ]
+    },
+    {
       "name": "payment-instructions.read",
       "protocol": "openid-connect",
       "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" },
@@ -75,6 +88,22 @@
       "implicitFlowEnabled": false,
       "fullScopeAllowed": false,
       "defaultClientScopes": ["payment-instructions.read"],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "operations-console",
+      "name": "Operations console (resolves ManualReview)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${OPERATIONS_CONSOLE_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": ["payment-instructions.read", "payment-instructions.review"],
       "optionalClientScopes": []
     }
   ]
