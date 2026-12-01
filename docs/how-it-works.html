@@ -85,6 +85,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#walkthrough">The 15-minute walkthrough: the brief, bullet by bullet</a></li>
   <li><a href="#payloads">What every message looks like</a></li>
   <li><a href="#review-changes">What the review changed, and why</a></li>
+  <li><a href="#status-codes">HTTP status codes, one by one</a></li>
 </ol>
 </nav>
 
@@ -263,7 +264,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <h3>The full list</h3>
 <div class="table-wrap"><table>
 <tr><th>#</th><th>What is retried</th><th>When</th><th>How long, how often</th><th>Then</th><th>Where in the code</th></tr>
-<tr><td>1</td><td><b>Sending a payment</b> (job 3, business)</td><td>The Payment Service <i>didn't act</i>: 5xx, 503, 429, 408, 401/403, connection refused (never sent), circuit open, or no token (nothing sent)</td><td>Back to <b>Pending</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b> attempts.</td><td><b>ManualReview</b> + alert</td><td><code>SubmitDueInstructionsHandler</code>, <code>PaymentInstruction.MarkSubmissionTransientFailure</code>, <code>RetryBackoff</code></td></tr>
+<tr><td>1</td><td><b>Sending a payment</b> (job 3, business)</td><td>The Payment Service <i>didn't act</i>: 503, 429, 408, 401/403, connection refused (never sent), circuit open, or no token (nothing sent)</td><td>Back to <b>Pending</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b> attempts.</td><td><b>ManualReview</b> + alert</td><td><code>SubmitDueInstructionsHandler</code>, <code>PaymentInstruction.MarkSubmissionTransientFailure</code>, <code>RetryBackoff</code></td></tr>
 <tr><td>2</td><td><b>Status check</b> (job 4, business)</td><td>The answer was inconclusive: a timeout, 5xx, or the circuit open on the GET</td><td>Stays <b>Unknown</b>, checked again after the backoff. Max <b>10</b> checks.</td><td><b>ManualReview</b> + alert</td><td><code>ReconcileInstructionsHandler</code>, <code>PaymentInstruction.MarkReconciliationInconclusive</code></td></tr>
 <tr><td>3</td><td><b>Resend after "never received"</b> (job 4 to job 3)</td><td>The status check says the Payment Service has no record of the reference</td><td>Back to <b>Pending</b>, resent with the <b>same reference</b>. Counts toward the 5 submission attempts.</td><td><b>ManualReview</b> if the attempts are used up</td><td><code>PaymentInstruction.MarkNotReceivedByPaymentService</code></td></tr>
 <tr><td>4</td><td><b>Eligibility check</b> (job 2, business)</td><td>The annuity system is unavailable</td><td>The inbox row stays <b>Received</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b>.</td><td>Inbox <b>Failed</b> + alert</td><td><code>CreateInstructionFromInboxHandler</code> (catches <code>EligibilityUnavailableException</code>)</td></tr>
@@ -306,7 +307,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td class="warn"><b>might have acted</b> (server error)</td><td>500, 502, 504 and any 5xx except 503</td><td><b>Unknown</b>: a proxy may have timed out, or the service may have failed after committing. Reconciliation asks first.</td></tr>
 <tr><td class="warn"><b>might have acted</b></td><td>timeout, connection <i>dropped after sending</i>, 409 / <code>IDEMPOTENCY_KEY_REUSED</code>, an unreadable answer, "paid" without a payment id</td><td><b>Unknown</b>: never resent; reconciliation asks</td></tr>
 </table></div>
-<p>All of this classification is in one place: <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>.</p>
+<p>All of this classification is in one place: <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>. Section 17 lists every status code one by one.</p>
 
 <!-- ============================================================ -->
 <h2 id="concurrency">8. Two workers, one row: concurrency</h2>
@@ -1105,7 +1106,75 @@ GET /admin/payments
 <div class="note"><b>Why the first build didn't catch these:</b> each one sat at a seam that no single test looked at. The lease rule lived in two settings classes (batch size and lease in one, timeout in another), and comments in both <i>stated</i> the rule instead of checking it; the tests sent one instruction at a time. The 5xx rule was stated in the client's own comment, but a test pinned the opposite. The way out of ManualReview existed as a method with a test, but nothing called it. Building something and reviewing it are different jobs: the builder trusts the comments it wrote. A separate pass that reads each comment as a claim to verify finds these. That's also how to answer "how did you validate the AI's work?".</div>
 <p><b>What it touches when you run it:</b> one new migration (<code>AddStatusChecksAndTraceContext</code>; the migrator applies it on <code>docker compose up</code>), one new <code>.env</code> value (<code>OPERATIONS_CONSOLE_CLIENT_SECRET</code>), and Keycloak must re-import the realm once (<code>docker compose up -d --force-recreate keycloak</code>) to get the new client.</p>
 
-<footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16).</footer>
+<!-- ============================================================ -->
+<h2 id="status-codes">17. HTTP status codes, one by one</h2>
+<p>A status code is the other side's description of its <i>reply</i>, not proof of what it did. So the question we ask of every code is the same: <b>could the payment have been made?</b> If no, it's safe to send again later. If yes, or if we can't tell, we ask before doing anything (<b>Unknown</b>). If the answer is a firm business "no", we stop (<b>Failed</b>).</p>
+<p>There are three places codes matter: the <b>payment POST</b> we send, the <b>status GET</b> the reconciler sends, and the codes <b>our own API and gateway</b> return to callers.</p>
+
+<h3>A. Sending a payment: <code>POST /payments</code> (job 3)</h3>
+<p>Sent once per attempt, never retried in memory, with <code>Idempotency-Key</code> = the instruction reference.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>What it means</th><th>Could it have paid?</th><th>What we do</th><th>Status after</th></tr>
+<tr><td class="ok"><b>200 / 201 / 202</b> with <code>status: Succeeded</code> and a <code>paymentId</code></td><td>The payment was made.</td><td>Yes, it did</td><td>Store the payment id, publish the event.</td><td class="ok"><b>Succeeded</b></td></tr>
+<tr><td class="warn"><b>2xx</b> with <code>Succeeded</code> but <b>no</b> <code>paymentId</code></td><td>"Paid", but we can't tie it to the provider's ledger.</td><td>Probably</td><td>Don't trust it, check it (<code>MISSING_PAYMENT_ID</code>).</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad"><b>2xx</b> with <code>status: Failed</code> or <code>Rejected</code></td><td>The service looked at it and said no.</td><td>No</td><td>Stop; keep its reason code.</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>2xx</b> with a body we can't read</td><td>Something answered, but not in the contract.</td><td>Can't tell</td><td>Check (<code>UNREADABLE_RESPONSE</code>).</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad"><b>400 Bad Request</b> / <b>422 Unprocessable Entity</b></td><td>The request itself is wrong (bad account, invalid amount). Sending the same thing again gets the same answer.</td><td>No</td><td>Stop; keep the reason code (or <code>HTTP_400</code>/<code>HTTP_422</code>).</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>400 / 422</b> with <code>IDEMPOTENCY_KEY_REUSED</code></td><td>The service already has this reference, with a different body.</td><td>Yes, maybe from an earlier attempt</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>401 Unauthorized</b></td><td>Our token was refused (expired, wrong audience).</td><td>No: refused at the door</td><td>Retry later with a fresh token.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>403 Forbidden</b></td><td>Our token is valid but lacks the scope.</td><td>No</td><td>Retry later. If it never clears, 5 attempts lead to ManualReview, which is the right place for a permissions mistake.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>408 Request Timeout</b></td><td>The <i>server</i> gave up waiting for our request to arrive.</td><td>No: it never had the whole request</td><td>Retry later.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>409 Conflict</b></td><td>The service already has, or is processing, this reference.</td><td>Yes, maybe</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>429 Too Many Requests</b></td><td>We were throttled before any work started.</td><td>No</td><td>Retry later (the backoff spreads the load).</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>503 Service Unavailable</b></td><td>"I'm down or full, I didn't take it." Refused before any work starts.</td><td>No</td><td>Retry later.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>500 Internal Server Error</b></td><td>Something threw. It may have thrown <i>after</i> the payment was saved (while logging or building the reply).</td><td><b>Yes, maybe</b></td><td>Check before resending.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>502 Bad Gateway</b></td><td>A proxy in front of the service got a broken answer, for example because the service crashed after saving.</td><td><b>Yes, maybe</b></td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>504 Gateway Timeout</b></td><td>A proxy stopped waiting; the service behind it may have carried on and paid.</td><td><b>Yes, maybe</b></td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn">Any other <b>5xx</b></td><td>A server-side problem we don't specifically know.</td><td>Can't tell</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad">Any other <b>4xx</b> (404, 405, 413…)</td><td>We called it wrongly; repeating won't help.</td><td>No</td><td>Stop with <code>HTTP_&lt;code&gt;</code>.</td><td class="bad"><b>Failed</b></td></tr>
+</table></div>
+<p><b>Not status codes, but handled the same way:</b></p>
+<div class="table-wrap"><table>
+<tr><th>What happened</th><th>Could it have paid?</th><th>Status after</th></tr>
+<tr><td>Our 5 s timeout fired (<code>TIMEOUT</code>): the P-12345 case</td><td>Yes, maybe</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td>Connection dropped <i>after</i> the request went out (<code>CONNECTION_DROPPED</code>)</td><td>Yes, maybe</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td>Connection refused, DNS or TLS failure: never connected (<code>CONNECTION_REFUSED</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td>Circuit breaker open: we didn't call (<code>CIRCUIT_OPEN</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td>No token from Keycloak: we didn't call (<code>TOKEN_UNAVAILABLE</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+</table></div>
+<p><b>Limits:</b> "Pending (backoff)" counts as one of <b>5</b> submission attempts; the 5th goes to <b>ManualReview</b>. "Unknown" goes to the reconciler (B below). The code is stored on the audit row as <code>HTTP_503</code>, <code>TIMEOUT</code> and so on, so you can see why in SSMS. <b>Where:</b> <code>PaymentServiceClient.ClassifySubmissionAsync</code> and <code>SendSubmissionAsync</code>; the status changes are in <code>SubmitDueInstructionsHandler</code>.</p>
+
+<h3>B. Checking a payment: <code>GET /payments/{reference}</code> (job 4)</h3>
+<p>A read changes nothing on the other side, so it is safe to repeat. Polly retries it <b>twice</b> in memory (500 ms, then about 1 s, with jitter) on 408, 429, any 5xx or a network error, before the code below is looked at.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>What it means</th><th>What we do</th><th>Status after</th></tr>
+<tr><td class="ok"><b>200</b> with <code>Succeeded</code> and a <code>paymentId</code></td><td>It was paid.</td><td>Store the payment id.</td><td class="ok"><b>Succeeded</b></td></tr>
+<tr><td class="bad"><b>200</b> with <code>Failed</code> or <code>Rejected</code></td><td>It was processed and refused.</td><td>Stop.</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>200</b> with <code>Succeeded</code> but no <code>paymentId</code></td><td>Can't be proved.</td><td>Record an inconclusive check; ask again later.</td><td class="warn">stays <b>Unknown</b></td></tr>
+<tr><td class="warn"><b>200</b> with another status (e.g. <code>Processing</code>) or an unreadable body</td><td>Not finished, or not readable.</td><td>Record an inconclusive check; ask again later.</td><td class="warn">stays <b>Unknown</b></td></tr>
+<tr><td class="ok"><b>404 Not Found</b></td><td>The service has never seen this reference, so the POST didn't arrive.</td><td>Safe to send again, <b>with the same reference</b>. Counts toward the 5 submission attempts.</td><td><b>Pending</b> (or ManualReview if the attempts are used up)</td></tr>
+<tr><td class="warn">Any other code: <b>401, 403, 429, 500, 502, 503, 504</b>…</td><td>We couldn't get an answer.</td><td>Record an inconclusive check (a row in <code>vw_PaymentInstructionStatusCheck</code>); ask again after the backoff.</td><td class="warn">stays <b>Unknown</b>; <b>ManualReview</b> after 10 checks</td></tr>
+<tr><td class="warn">Timeout, connection error, circuit open, no token</td><td>We couldn't get an answer.</td><td>Same as above.</td><td class="warn">stays <b>Unknown</b></td></tr>
+</table></div>
+<p>The important difference from A: on the GET, <b>a 404 is the good news</b> that makes a resend safe, and a 5xx is harmless because a read can't pay anyone. <b>Where:</b> <code>PaymentServiceClient.ClassifyStatusAsync</code>; status changes in <code>ReconcileInstructionsHandler</code>.</p>
+
+<h3>C. Codes our own API and gateway return</h3>
+<p>Callers (consuming systems and the operations console) go through the YARP gateway, which checks the token, then the service, which checks it again.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>When</th><th>Returned by</th></tr>
+<tr><td class="ok"><b>200 OK</b></td><td>A status, history or list read worked; a review decision was applied (the body is the instruction as it is now).</td><td>Service</td></tr>
+<tr><td class="bad"><b>400 Bad Request</b></td><td>A list without <code>annuityId</code>; a review with an unknown decision, no reason, a reason over 250 characters, or MarkSucceeded without a payment id.</td><td>Service</td></tr>
+<tr><td class="bad"><b>401 Unauthorized</b></td><td>No token, an expired token, or one Keycloak didn't sign.</td><td>Gateway first, service again</td></tr>
+<tr><td class="bad"><b>403 Forbidden</b></td><td>A valid token without the scope: <code>payment-instructions.read</code> for reads, <code>payment-instructions.review</code> for the review call. The read-only client gets 403 on review.</td><td>Gateway first, service again</td></tr>
+<tr><td class="bad"><b>404 Not Found</b></td><td>No instruction with that id.</td><td>Service</td></tr>
+<tr><td class="warn"><b>409 Conflict</b></td><td>Review only: the instruction isn't in ManualReview, or it changed while you were deciding (row version). Read it again and decide on what it is now.</td><td>Service</td></tr>
+<tr><td class="warn"><b>429 Too Many Requests</b></td><td>The caller went over its rate limit (counted per client id).</td><td>Gateway</td></tr>
+<tr><td class="bad"><b>500</b></td><td>An unexpected error; returned as a problem response without internal details, and logged with the trace id.</td><td>Service</td></tr>
+<tr><td class="bad"><b>502 / 503 / 504</b></td><td>The gateway couldn't reach the service, or the service didn't answer in time.</td><td>Gateway</td></tr>
+</table></div>
+<p>The service never accepts a payment instruction over HTTP: activations arrive on Kafka, so there is no POST that creates one and no "201 Created" in our own API.</p>
+
+<footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16; every status code is in section 17).</footer>
 </main>
 </body>
 </html>
