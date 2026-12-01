@@ -102,6 +102,15 @@ scripts/publish-activation.sh ANN-100249          # 5 attempts with growing wait
 ```
 The automated test `PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview` shows the same thing in under a second.
 
+Then a person resolves it, through the state machine and audited (only the `operations-console` client has the `payment-instructions.review` scope):
+```bash
+scripts/mock-behaviour.sh clear
+scripts/review.sh P-12346 Resend "Provider was down all morning; confirmed nothing was received"   # back to Pending, sent again with the same key
+# or: scripts/review.sh P-12346 MarkSucceeded "On the provider's settlement report" PAY-889
+# or: scripts/review.sh P-12346 Cancel "Annuity closed; claims team to handle"
+```
+If Keycloak was already running before this client was added, recreate it once so the realm is re-imported: `docker compose up -d --force-recreate keycloak`.
+
 **6. Security.**
 ```bash
 scripts/status.sh ANN-100245 --no-token           # 401 at the gateway
@@ -117,10 +126,10 @@ dotnet test PaymentInstructions.slnx
 
 | Project | Tests | What it covers |
 |---|---|---|
-| PaymentInstructions.UnitTests | 207 | State machine: every transition, attempt limits, lease expiry, inbox lifecycle; validation rules, backoff, every handler path (fakes); Payment Service classification through the real Polly pipeline (timeout → Unknown, no POST retry, GET retried); token caching; the layer rules for every project |
-| PaymentInstructions.IntegrationTests | 45 | **Real SQL Server** (Testcontainers): unique indexes, two workers never claiming the same row, row-version conflicts, audit + outbox in one save, archiving only finished rows, views; status API security (401/403/audience/expiry); **end to end with SQL Server and the real mock**: P-12345 timeout, duplicate activation, never received, retry limit, rejection published |
+| PaymentInstructions.UnitTests | 256 | State machine: every transition, attempt limits, lease expiry, inbox lifecycle; validation rules, backoff, every handler path (fakes); Payment Service classification through the real Polly pipeline (timeout → Unknown, no POST retry, GET retried); token caching; the layer rules for every project |
+| PaymentInstructions.IntegrationTests | 62 | **Real SQL Server** (Testcontainers): unique indexes, two workers never claiming the same row, row-version conflicts, audit + outbox in one save, archiving only finished rows, views; status API security (401/403/audience/expiry); **end to end with SQL Server and the real mock**: P-12345 timeout, duplicate activation, never received, retry limit, rejection published |
 | MockPaymentService.Tests | 46 | Idempotency by key, every fault mode, token checks |
-| Gateway.Tests | 24 | Token and scope checks, forwarding, rate limiting |
+| Gateway.Tests | 27 | Token and scope checks (read vs review), forwarding, rate limiting |
 
 Line coverage: Domain code 98.5%, Application code 85.7%. Alert rules have `promtool` tests:
 ```bash

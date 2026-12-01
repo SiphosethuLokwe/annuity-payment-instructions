@@ -47,7 +47,7 @@ flowchart TD
     s3 -- yes --> s4 --> s5 --> s6
     s6 -- success --> ok
     s6 -- business rejection --> fail
-    s6 -- unavailable or 5xx --> retry
+    s6 -- 503 or refused --> retry
     retry -- yes --> wait --> s5
     retry -- no --> manual
     s6 -- timeout --> unknown --> s8
@@ -444,8 +444,8 @@ stateDiagram-v2
     Pending --> Submitting: worker claims it (lease)
     Submitting --> Succeeded: Payment Service says succeeded
     Submitting --> Failed: business rejection (4xx, not retryable)
-    Submitting --> Pending: transient error (5xx, unavailable), attempts left, backoff
-    Submitting --> Unknown: TIMEOUT, outcome not known
+    Submitting --> Pending: not processed (503, 429, refused), attempts left, backoff
+    Submitting --> Unknown: timeout, 500/502/504, outcome not known
     Submitting --> Unknown: lease expired (crash mid-call)
     Submitting --> ManualReview: transient error, attempts exhausted
     Unknown --> Succeeded: status query finds it succeeded
@@ -453,15 +453,17 @@ stateDiagram-v2
     Unknown --> Pending: status query says "never received", safe to resend
     Unknown --> Unknown: status query itself fails, backoff
     Unknown --> ManualReview: reconciliation attempts exhausted
-    ManualReview --> Pending: operator retries after investigation
-    ManualReview --> Failed: operator closes it
+    ManualReview --> Pending: operator decides Resend (same reference)
+    ManualReview --> Succeeded: operator decides MarkSucceeded (provider payment id)
+    ManualReview --> Cancelled: operator decides Cancel
     Succeeded --> [*]
     Failed --> [*]
+    Cancelled --> [*]
 ```
 
-- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`). If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
+- **`Submitting` uses a lease** (`LeaseExpiresAtUtc`), renewed and saved just before each call so a slow batch can't let a later instruction's lease expire while it waits its turn. If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
-- `Succeeded` and `Failed` are final. `ManualReview` waits for a person.
+- `Succeeded`, `Failed` and `Cancelled` are final. `ManualReview` waits for a person, who resolves it with `POST /api/v1/payment-instructions/{id}/review` (scope `payment-instructions.review`, held only by the `operations-console` client).
 
 The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created) or `Failed` (eligibility couldn't be reached after the attempt limit; alert). A rejected message (invalid, not eligible, already active, malformed) has no inbox status: it moves to `RejectedInboxMessage` in the same save as its rejection event.
 
@@ -536,7 +538,8 @@ sequenceDiagram
 | `2xx` succeeded | `Succeeded`, store the external payment id |
 | `2xx` failed / `4xx` business rejection | `Failed` (final), store the reason code |
 | `409` "already processed with this key" | Treat as the original result (query it) |
-| `5xx`, connection refused, circuit open | `Pending` again with backoff (not processed, or the key makes a resend safe) |
+| `503`, 429, connection refused, circuit open | `Pending` again with backoff (not processed) |
+| `500`, `502`, `504` (any 5xx but 503) | `Unknown`: the payment may have gone through (a proxy timed out, or the service failed after committing), so check before resending |
 | **Timeout / connection dropped after sending** | **`Unknown`**: reconcile, never assume |
 
 ### 7.4 The consumer's own failure handling
