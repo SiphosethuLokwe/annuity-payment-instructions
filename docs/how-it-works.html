@@ -912,6 +912,61 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>How is the service secured, end to end?</summary>
 <p>HTTP: callers get a Keycloak client-credentials token; the gateway checks issuer, audience, expiry and scope and rate-limits; the service checks the token again. Outgoing: our own token to the Payment Service, cached and refreshed early. Kafka: one SASL user per application, with ACLs (only the activation system may publish activations). SQL: the app login can read and write data but not change the schema. Secrets: Vault, one token and policy per application; nothing in config or images.</p></details>
 
+<details><summary>What is the <code>traceparent</code> for?</summary>
+<p><b>Say this:</b> "It's the thread that ties one payment together across systems and across time. The activation arrives from Kafka with a W3C <code>traceparent</code> header; we keep it on the inbox row and the instruction, so creating, sending and checking the payment, even minutes apart and in different jobs, all join the <b>same trace</b>. One trace id then finds the logs, the trace in Jaeger and the audit rows for that payment."</p>
+<p><b>Simple picture:</b> a parcel's tracking number. Every depot that handles it scans the same number, so you can see the whole journey, even though no depot sees the others.</p>
+<p><b>What it looks like:</b> <code>00-bfe57ee8c08209686a014e53f05a472a-4fa4248ed807f74e-01</code>: version, <b>trace id</b> (the whole journey), span id (this one step), flags.</p>
+<p><b>Where it goes:</b></p>
+<ul>
+<li><b>In:</b> the Kafka header from the activation system, saved on <code>InboxMessage.TraceParent</code>, then copied to <code>PaymentInstruction.TraceParent</code>.</li>
+<li><b>Through:</b> each job starts its span with that as the parent (<code>InstructionTracing.Start</code>), even though the row was picked up later by a different worker. Without it, every job run would be an unrelated trace.</li>
+<li><b>Out:</b> the HTTP call to the Payment Service carries it (OpenTelemetry adds the header), and each outbox row stores it and the publisher sends it as a Kafka header, so the systems that read our status events join the same trace.</li>
+<li><b>Stored:</b> the trace id is on every audit row (<code>vw_PaymentInstructionAudit.TraceId</code>) and every status-check row, and on every log line as <code>@tr</code>.</li>
+</ul>
+<p><b>Known gap, if they ask:</b> the <b>Submitting</b> audit row carries the trace id of the submit job's batch, not the instruction's, because the claim happens for the whole batch before the per-instruction span starts. The other rows all share the instruction's trace id. The fix is small: claim, then set the trace parent on the claim's span per instruction, or record the transition inside the per-instruction span.</p></details>
+
+<details><summary>Something goes wrong in production. How do you find out what happened?</summary>
+<p><b>Say this:</b> "I start from the business key, the annuity id or the P-reference, and the database tells me the current status and every change, who made it, why and with which trace id. With the trace id I open the trace to see every step and the HTTP call to the Payment Service with its status code and timing, and I pull the logs for that trace. If it's still unclear whether the provider paid, I ask the provider, never guess."</p>
+<p><b>Simple picture:</b> the database is the <b>receipt</b> (what happened), the trace is the <b>CCTV footage</b> (how it happened, step by step, with timings), the logs are the <b>notes</b> each step wrote, and the metrics are the <b>alarm</b> that told you to look.</p>
+<p><b>Step by step:</b></p>
+<ol>
+<li><b>How you hear about it.</b> An alert (<code>monitoring/prometheus/alerts.yml</code>): <code>PaymentInstructionInManualReview</code>, <code>PaymentInstructionStuckUnknown</code>, <code>PaymentSubmissionFailureRateHigh</code>, <code>PaymentServiceCircuitOpen</code>, <code>OutboxBacklog</code>, <code>InboxMessagesRejectedOrFailed</code>, <code>WorkerIterationsFailing</code>. Or someone phones: "annuitant ANN-100245 wasn't paid".</li>
+<li><b>Current state.</b> <code>GET /api/v1/payment-instructions?annuityId=ANN-100245</code> through the gateway, or <code>vw_PaymentInstruction</code>: reference, status, <code>LastErrorCode</code> (e.g. <code>TIMEOUT</code>, <code>HTTP_503</code>, <code>INVALID_BANK_ACCOUNT</code>), submission and reconciliation attempts.</li>
+<li><b>What happened, in order.</b> <code>vw_PaymentInstructionAudit</code> for that reference: every status change with who (<code>instruction-submitter</code>, <code>operator:operations-console</code>), the reason and the <b>TraceId</b>. <code>vw_PaymentInstructionStatusCheck</code> shows each inconclusive status check. If there's no instruction at all, look in <code>vw_InboxMessage</code> (still waiting, or Failed) and <code>vw_RejectedInboxMessage</code> (rejected, with the reason).</li>
+<li><b>How it happened.</b> Paste the TraceId into the tracing tool (Jaeger locally; Application Insights, Tempo or Datadog in production): the consume, the create, the HTTP POST with its status code and duration, the status check, the Kafka publish. A 5-second span that ends in a timeout tells you at once it was the P-12345 case.</li>
+<li><b>The detail.</b> Logs are structured JSON. Search by <code>@tr</code> (the trace id) or by <code>InstructionReference</code>: <code>docker compose logs payment-instructions | grep P-12398</code> locally, a query in Kibana, Seq or Log Analytics in production. Every Payment Service call has one line: <code>Payment Service submit for P-12398: Unknown (TIMEOUT)</code>.</li>
+<li><b>Is it us or them?</b> Metrics: Payment Service call duration and outcomes, circuit-breaker state, outbox backlog, inbox rejected or failed. Many instructions failing at once points at the provider; one failing points at its data.</li>
+<li><b>Ask the other side.</b> For an Unknown or a ManualReview, the provider's answer settles it: <code>GET /payments/P-12398</code>, their portal or their settlement report. Then resolve it through manual review (next question).</li>
+</ol>
+<p><b>Why it was built this way:</b> every status change goes through the state machine, so it <b>always</b> has an audit row with the trace id. Nothing changes a status quietly, so the database alone can answer "what happened"; the trace and logs answer "why".</p>
+<p><b>Locally:</b> <code>docker compose --profile observability up -d</code> starts Jaeger (http://localhost:16686) and Prometheus (http://localhost:9090). <code>scripts/show-data.sh</code> prints the tables.</p></details>
+
+<details><summary>Manual review: how does a person get a stuck instruction paid or cancelled?</summary>
+<p><b>Say this:</b> "When the system can't be sure, it stops and hands over to a person: after 5 failed sends or 10 inconclusive status checks the instruction goes to ManualReview, and an alert fires. The operator checks with the provider, then makes one of three decisions through an API: resend, mark it paid, or cancel. The decision goes through the same state machine, so it's audited with the operator's name and the reason, and an event goes out like any other change."</p>
+<p><b>Simple picture:</b> a bank's "referred to a person" queue. The machine never guesses with money; a person looks, decides, and signs it.</p>
+<p><b>How it gets there:</b> <code>MarkSubmissionTransientFailure</code> after the 5th failed send, <code>MarkNotReceivedByPaymentService</code> when the sends are used up, or <code>MarkReconciliationInconclusive</code> after the 10th check.</p>
+<p><b>What the operator does:</b></p>
+<ol>
+<li><b>Look.</b> The alert gives the count; <code>vw_PaymentInstruction WHERE Status = 'ManualReview'</code> gives the references. Read the audit trail and <code>LastErrorCode</code> to see why (see the question above).</li>
+<li><b>Find out the truth from the provider.</b> Their status lookup, portal or settlement report. This is the step that matters: the decision must be based on what the provider says, not on what we hope.</li>
+<li><b>Decide</b>, with <code>POST /api/v1/payment-instructions/{id}/review</code>, body <code>{ "decision": ..., "reason": ..., "externalPaymentId": ... }</code>:</li>
+</ol>
+<div class="table-wrap"><table>
+<tr><th>Decision</th><th>When</th><th>What happens</th></tr>
+<tr><td><code>Resend</code></td><td>The provider confirms it never received it (it was down all morning).</td><td>Back to <b>Pending</b> with the <b>same reference</b> (so the same Idempotency-Key: if it did arrive after all, it can't be paid twice), attempt counts reset to 0, so the normal limits apply again and a further failure comes back to a person, never an endless loop. Sent on the next submit run.</td></tr>
+<tr><td><code>MarkSucceeded</code></td><td>The provider shows it was paid (on their settlement report).</td><td><b>Succeeded</b> with the provider's payment id, which is required. Final.</td></tr>
+<tr><td><code>Cancel</code></td><td>It should not be paid (annuity closed, wrong details); someone else will handle it.</td><td><b>Cancelled</b>. Final. The annuity is free for a new, corrected instruction.</td></tr>
+</table></div>
+<p><b>Who may do it:</b> only the Keycloak client <code>operations-console</code> has the scope <code>payment-instructions.review</code>; the gateway allows POST only on that route, and the service checks the scope again. A reason is always required.</p>
+<p><b>What's recorded:</b> an audit row with actor <code>operator:operations-console</code> and the reason, a status event on Kafka for other systems, and the metric <code>manual_review_decisions_total{decision,outcome}</code>. If the instruction is no longer in ManualReview (someone else got there first), the state machine refuses it with 409, so two operators can't both decide.</p>
+<p><b>Locally:</b></p>
+<pre>scripts/scenarios/e-payment-service-down.sh                       # gets one into ManualReview (about 2.5 min)
+scripts/review.sh P-12403 Resend        "Provider was down; confirmed nothing was received"
+scripts/review.sh P-12403 MarkSucceeded "On the provider's settlement report" PAY-889
+scripts/review.sh P-12403 Cancel        "Annuity closed; claims team to handle"</pre>
+<p><b>If they push, "why not just let it retry for ever?":</b> "A payment that keeps failing usually means something only a person can fix, and retrying blindly risks paying twice or hammering a provider that's down. A limit plus a person is safer and visible."</p>
+<p><b>In production I'd add:</b> a small operations screen on top of this API (list, history, the three buttons), and four-eyes approval for MarkSucceeded and Cancel, because they're final.</p></details>
+
 <details><summary>Before calling the Payment Service, do you get a token from Keycloak?</summary>
 <p><b>Say this:</b> "Yes, but not on every call. The service logs in to Keycloak as itself, with client credentials and a secret from Vault, and asks only for the scopes it needs. It caches the token and refreshes it 30 seconds before it expires. A handler adds it to every Payment Service call. If we can't get a token, nothing is sent, so it's a safe retry."</p>
 <p><b>Simple picture:</b> a staff access card. You collect it once in the morning and tap it at every door, and only the doors you're allowed through open. You don't go back to reception before every door.</p>
