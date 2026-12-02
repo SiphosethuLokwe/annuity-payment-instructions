@@ -10,6 +10,9 @@ internal static class AdminEndpoints
 {
     private const string CountErrorKey = "count";
 
+    /// <summary>
+    /// Maps the control endpoints that tests and demos use to script failures and to see what the mock received.
+    /// </summary>
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost(Routes.AdminBehaviour, EnqueueBehaviour).AllowAnonymous();
@@ -19,6 +22,10 @@ internal static class AdminEndpoints
         return endpoints;
     }
 
+    /// <summary>
+    /// <c>POST /admin/behaviour</c>: queue how the next <c>count</c> requests should behave, for example
+    /// <c>{ "mode": "process-then-timeout" }</c>. Returns 204, or 400 if count is not between 1 and 1000.
+    /// </summary>
     private static Results<NoContent, ValidationProblem> EnqueueBehaviour(
         EnqueueBehaviourRequest request,
         BehaviourQueue behaviours,
@@ -38,6 +45,10 @@ internal static class AdminEndpoints
         return TypedResults.NoContent();
     }
 
+    /// <summary>
+    /// <c>DELETE /admin/behaviour</c>: drops everything queued, so every request succeeds again. Used to reset
+    /// between tests.
+    /// </summary>
     private static NoContent ClearBehaviour(BehaviourQueue behaviours, ILogger<BehaviourQueue> logger)
     {
         logger.LogInformation("Clearing behaviour queue");
@@ -45,12 +56,18 @@ internal static class AdminEndpoints
         return TypedResults.NoContent();
     }
 
+    /// <summary>
+    /// <c>GET /admin/payments</c>: everything the mock has received, one row per idempotency key, with how many
+    /// requests arrived and how many times the payment was actually carried out. This is how a test proves
+    /// "two requests, one payment".
+    /// </summary>
     private static Ok<IReadOnlyList<AdminPaymentView>> ListPayments(PaymentLedger ledger)
     {
         IReadOnlyList<AdminPaymentView> payments = [.. ledger.Snapshot().Select(AdminPaymentView.From)];
         return TypedResults.Ok(payments);
     }
 
+    /// <summary><c>DELETE /admin/payments</c>: forgets every payment. Used to reset between tests.</summary>
     private static NoContent ClearPayments(PaymentLedger ledger, ILogger<PaymentLedger> logger)
     {
         logger.LogInformation("Clearing payment ledger");

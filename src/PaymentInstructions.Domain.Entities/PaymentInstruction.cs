@@ -20,6 +20,10 @@ public sealed class PaymentInstruction
     private readonly List<StatusTransition> _recordedTransitions = [];
     private readonly List<StatusCheck> _recordedChecks = [];
 
+    /// <summary>
+    /// Used only by EF Core when it loads a row from the database. Code must use <see cref="Create"/>,
+    /// so a new instruction always passes the rules and starts with its first audit entry.
+    /// </summary>
     private PaymentInstruction()
     {
     }
@@ -69,12 +73,32 @@ public sealed class PaymentInstruction
 
     public byte[] RowVersion { get; private set; } = [];
 
+    /// <summary>
+    /// True once the instruction is finished: Succeeded, Failed or Cancelled. No method moves it out of these
+    /// statuses, and the annuity is free for a new instruction once it is Failed or Cancelled.
+    /// </summary>
     public bool IsFinal => Status is PaymentInstructionStatus.Succeeded or PaymentInstructionStatus.Failed or PaymentInstructionStatus.Cancelled;
 
+    /// <summary>
+    /// The status changes made in memory since the last save, waiting to be written. On save,
+    /// <c>PaymentInstructionsDbContext</c> turns each one into an audit row and an outbox event in the same
+    /// transaction as the status change. Not a database column.
+    /// </summary>
     public IReadOnlyList<StatusTransition> RecordedTransitions => _recordedTransitions;
 
+    /// <summary>
+    /// The inconclusive status checks made in memory since the last save, waiting to be written as
+    /// <c>PaymentInstructionStatusCheck</c> rows. Not a database column.
+    /// </summary>
     public IReadOnlyList<StatusCheck> RecordedChecks => _recordedChecks;
 
+    /// <summary>
+    /// Builds a new instruction from a valid activation event and puts it in <b>Pending</b>, due straight away.
+    /// </summary>
+    /// <remarks>
+    /// Called by the inbox job (<c>CreateInstructionFromInboxHandler</c>). Throws <see cref="DomainRuleException"/>
+    /// if the reference, amount or payment day breaks a rule, so a bad instruction can never be saved.
+    /// </remarks>
     public static PaymentInstruction Create(NewPaymentInstruction details, DateTime nowUtc, string actor)
     {
         ArgumentNullException.ThrowIfNull(details);
@@ -117,6 +141,15 @@ public sealed class PaymentInstruction
         return instruction;
     }
 
+    /// <summary>
+    /// Pending to <b>Submitting</b>: this worker takes the instruction and is about to send it.
+    /// Adds 1 to the submission attempts and writes a lease (now + lease time).
+    /// </summary>
+    /// <remarks>
+    /// Called by the submit job (<c>SubmitDueInstructionsHandler</c>) inside the claim transaction. The lease says
+    /// "mine until this time": if the worker dies, reconciliation finds the expired lease and checks with the
+    /// Payment Service instead of sending again blindly.
+    /// </remarks>
     public void ClaimForSubmission(DateTime nowUtc, TimeSpan lease, string actor)
     {
         EnsureStatus(PaymentInstructionStatus.Submitting, PaymentInstructionStatus.Pending);
@@ -127,10 +160,14 @@ public sealed class PaymentInstruction
     }
 
     /// <summary>
-    /// Restarts the lease just before the call, so it covers the call however long the batch took to reach this
+    /// Stays <b>Submitting</b>; only the lease is pushed forward. Restarts the lease just before the call, so it covers the call however long the batch took to reach this
     /// instruction. Taking back a lease that has already expired is safe only because the save checks RowVersion:
     /// if the reconciler has touched the row since it was claimed, the save fails and nothing is sent.
     /// </summary>
+    /// <remarks>
+    /// Called by the submit job just before each HTTP call. If the save that follows fails with a concurrency
+    /// conflict, the log says "taken over by reconciliation before it was sent" and the instruction is not sent.
+    /// </remarks>
     public void RenewLease(DateTime nowUtc, TimeSpan lease)
     {
         EnsureStatus(PaymentInstructionStatus.Submitting, PaymentInstructionStatus.Submitting);
@@ -139,6 +176,13 @@ public sealed class PaymentInstruction
         UpdatedAtUtc = nowUtc;
     }
 
+    /// <summary>
+    /// Submitting or Unknown to <b>Succeeded</b>: the Payment Service confirmed the payment and gave its payment id.
+    /// Clears the lease and the last error. Final status.
+    /// </summary>
+    /// <remarks>
+    /// Called by the submit job (the POST was accepted) and by reconciliation (the GET says it was paid).
+    /// </remarks>
     public void MarkSucceeded(string externalPaymentId, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(externalPaymentId);
@@ -150,6 +194,14 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Succeeded, "Payment Service confirmed the payment", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Submitting, Unknown or ManualReview to <b>Failed</b>: the Payment Service clearly refused it (for example
+    /// a closed bank account). <paramref name="reasonCode"/> is kept in <see cref="LastErrorCode"/>. Final status.
+    /// </summary>
+    /// <remarks>
+    /// Called by the submit job (400/422 from the POST) and by reconciliation (the GET says it failed).
+    /// A retry would get the same answer, so it is not retried. The annuity is then free for a new instruction.
+    /// </remarks>
     public void MarkFailed(string reasonCode, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reasonCode);
@@ -164,6 +216,15 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Failed, $"Rejected: {reasonCode}", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Submitting back to <b>Pending</b>, to try again at <paramref name="nextAttemptAtUtc"/>: the request
+    /// <b>definitely did not reach</b> the Payment Service, or was turned away before it was processed
+    /// (503, 429, 401/403, no token). Sending again is safe.
+    /// </summary>
+    /// <remarks>
+    /// Called by the submit job. Once <see cref="SubmissionAttempts"/> reaches <paramref name="maxSubmissionAttempts"/>
+    /// it goes to <b>ManualReview</b> instead, so it never retries forever.
+    /// </remarks>
     public void MarkSubmissionTransientFailure(string errorCode, DateTime nowUtc, DateTime nextAttemptAtUtc, int maxSubmissionAttempts, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
@@ -182,6 +243,15 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Pending, $"Temporary failure, retry scheduled: {errorCode}", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Submitting to <b>Unknown</b>: we <b>don't know</b> if the Payment Service took the payment (timeout, dropped
+    /// connection, 500, 409). It must not be resent; reconciliation asks the Payment Service at
+    /// <paramref name="nextCheckAtUtc"/>.
+    /// </summary>
+    /// <remarks>
+    /// Called by the submit job, and by <see cref="MarkLeaseExpired"/> when a worker died mid-send.
+    /// This is the P-12345 case from the brief.
+    /// </remarks>
     public void MarkOutcomeUnknown(string errorCode, DateTime nowUtc, DateTime nextCheckAtUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
@@ -193,9 +263,21 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Unknown, $"Outcome unknown, status check scheduled: {errorCode}", actor, nowUtc);
     }
 
+    /// <summary>
+    /// True if the instruction is still Submitting but its lease time has passed: the worker that claimed it
+    /// most likely crashed or hung. Used by reconciliation to find stuck instructions.
+    /// </summary>
     public bool IsLeaseExpired(DateTime nowUtc) =>
         Status == PaymentInstructionStatus.Submitting && LeaseExpiresAtUtc is { } expiresAt && expiresAt < nowUtc;
 
+    /// <summary>
+    /// Submitting (with an expired lease) to <b>Unknown</b>, due for a status check now. Reason code
+    /// <c>LEASE_EXPIRED</c>.
+    /// </summary>
+    /// <remarks>
+    /// Called by reconciliation (<c>ReconcileInstructionsHandler</c>) when it claims a stuck instruction. The worker
+    /// may have sent the request before it died, so we treat the outcome as unknown and ask, rather than resend.
+    /// </remarks>
     public void MarkLeaseExpired(DateTime nowUtc, string actor)
     {
         if (!IsLeaseExpired(nowUtc))
@@ -206,6 +288,13 @@ public sealed class PaymentInstruction
         MarkOutcomeUnknown(LeaseExpiredErrorCode, nowUtc, nowUtc, actor);
     }
 
+    /// <summary>
+    /// Unknown back to <b>Pending</b>, due now: the status check got a 404, so the Payment Service never received
+    /// it. It is safe to send again with the same reference (the same Idempotency-Key).
+    /// </summary>
+    /// <remarks>
+    /// Called by reconciliation. Goes to <b>ManualReview</b> instead if the submission attempts are used up.
+    /// </remarks>
     public void MarkNotReceivedByPaymentService(DateTime nowUtc, int maxSubmissionAttempts, string actor)
     {
         EnsureStatus(PaymentInstructionStatus.Pending, PaymentInstructionStatus.Unknown);
@@ -220,6 +309,16 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Pending, "Not received by the Payment Service; safe to resend with the same reference", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Stays <b>Unknown</b>: the status check gave no clear answer (Payment Service down, timeout, no token, or
+    /// "paid" without a payment id). Adds 1 to <see cref="ReconciliationAttempts"/>, records the check and schedules
+    /// the next one at <paramref name="nextCheckAtUtc"/>.
+    /// </summary>
+    /// <remarks>
+    /// Called by reconciliation. No status change, so no audit row or event: the check is written to
+    /// <c>PaymentInstructionStatusCheck</c> instead. After <paramref name="maxReconciliationAttempts"/> checks it
+    /// goes to <b>ManualReview</b> so a person decides.
+    /// </remarks>
     public void MarkReconciliationInconclusive(string errorCode, DateTime nowUtc, DateTime nextCheckAtUtc, int maxReconciliationAttempts, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
@@ -245,14 +344,24 @@ public sealed class PaymentInstruction
         UpdatedAtUtc = nowUtc;
     }
 
-    /// <summary>Keeps a claimed row away from other workers while it is being processed, without a status change.</summary>
+    /// <summary>
+    /// "Don't pick me up again until <paramref name="untilUtc"/>." Pushes <see cref="NextAttemptAtUtc"/> forward
+    /// without changing the status, so a claimed row is hidden from other workers while this one works on it.
+    /// </summary>
+    /// <remarks>
+    /// Called by reconciliation when it claims a batch (now + <c>ClaimDuration</c>, 30 s). The claim transaction
+    /// commits before the slow HTTP status checks, so the row lock is gone by then; this date is what stops another
+    /// copy of the service taking the same row. If the worker crashes, the row simply becomes due again after 30 s.
+    /// If the check finishes, the method it calls sets the real next time.
+    /// </remarks>
     public void Defer(DateTime untilUtc) => NextAttemptAtUtc = untilUtc;
 
     /// <summary>
-    /// Operator decision: send again with the same reference (so the same Idempotency-Key). Attempts restart, so
+    /// ManualReview to <b>Pending</b>. Operator decision: send again with the same reference (so the same Idempotency-Key). Attempts restart, so
     /// the normal limits apply again and a further failure comes back to a person, never an endless loop. Only
     /// safe once the operator has confirmed with the provider that it was not paid.
     /// </summary>
+    /// <remarks>Called by the review API (<c>ResolveManualReviewHandler</c>).</remarks>
     public void ResendAfterReview(string reason, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
@@ -264,7 +373,11 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Pending, $"Manual review: resend. {reason}", actor, nowUtc);
     }
 
-    /// <summary>Operator decision: the provider confirmed the payment (for example on its settlement report).</summary>
+    /// <summary>
+    /// ManualReview to <b>Succeeded</b>. Operator decision: the provider confirmed the payment (for example on its
+    /// settlement report), and the operator enters the provider's payment id.
+    /// </summary>
+    /// <remarks>Called by the review API (<c>ResolveManualReviewHandler</c>).</remarks>
     public void MarkSucceededAfterReview(string externalPaymentId, string reason, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(externalPaymentId);
@@ -276,7 +389,11 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Succeeded, $"Manual review: confirmed paid. {reason}", actor, nowUtc);
     }
 
-    /// <summary>Operator decision: this instruction will not be paid. Frees the annuity for a new instruction.</summary>
+    /// <summary>
+    /// ManualReview to <b>Cancelled</b>. Operator decision: this instruction will not be paid. Frees the annuity
+    /// for a new instruction. Final status.
+    /// </summary>
+    /// <remarks>Called by the review API (<c>ResolveManualReviewHandler</c>).</remarks>
     public void CancelAfterReview(string reason, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
@@ -285,10 +402,32 @@ public sealed class PaymentInstruction
         MoveTo(PaymentInstructionStatus.Cancelled, $"Manual review: cancelled. {reason}", actor, nowUtc);
     }
 
+    /// <summary>
+    /// Empties <see cref="RecordedTransitions"/> after they have been saved.
+    /// </summary>
+    /// <remarks>
+    /// Called only by <c>PaymentInstructionsDbContext.SaveChangesAsync</c>, <b>after</b> the save succeeds.
+    /// Without it, the next save of the same object (for example the outcome save after the lease save) would
+    /// write the same audit rows and outbox events a second time. If the save fails, they are kept, so nothing is
+    /// lost.
+    /// </remarks>
     public void ClearRecordedTransitions() => _recordedTransitions.Clear();
 
+    /// <summary>
+    /// Empties <see cref="RecordedChecks"/> after they have been saved, for the same reason as
+    /// <see cref="ClearRecordedTransitions"/>: so a later save doesn't write the same status-check rows again.
+    /// </summary>
+    /// <remarks>Called only by <c>PaymentInstructionsDbContext.SaveChangesAsync</c>, after the save succeeds.</remarks>
     public void ClearRecordedChecks() => _recordedChecks.Clear();
 
+    /// <summary>
+    /// The guard on every status change: throws <see cref="InvalidStatusTransitionException"/> unless the current
+    /// status is one of <paramref name="allowedFrom"/>. <paramref name="target"/> is only used in the error message.
+    /// </summary>
+    /// <remarks>
+    /// This is where "which status can move to which" is enforced. Each public method lists its own allowed
+    /// starting statuses in its first line.
+    /// </remarks>
     private void EnsureStatus(PaymentInstructionStatus target, params PaymentInstructionStatus[] allowedFrom)
     {
         if (!allowedFrom.Contains(Status))
@@ -297,6 +436,14 @@ public sealed class PaymentInstruction
         }
     }
 
+    /// <summary>
+    /// The one place the status actually changes. Sets the new status, adds 1 to <see cref="StatusVersion"/> and
+    /// records a <see cref="StatusTransition"/> (from, to, reason, who, when) for the audit row and the outbox event.
+    /// </summary>
+    /// <remarks>
+    /// <c>From</c> is null for the very first transition (version 0), which is the instruction being created.
+    /// Always called after <see cref="EnsureStatus"/> has passed.
+    /// </remarks>
     private void MoveTo(PaymentInstructionStatus to, string reason, string actor, DateTime nowUtc)
     {
         PaymentInstructionStatus? from = StatusVersion == 0 ? null : Status;

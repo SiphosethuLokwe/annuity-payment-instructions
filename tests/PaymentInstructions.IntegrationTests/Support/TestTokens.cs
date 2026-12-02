@@ -14,6 +14,10 @@ internal static class TestTokens
 
     public static SymmetricSecurityKey SigningKey { get; } = new(Encoding.UTF8.GetBytes("test-signing-key-that-is-long-enough-for-hs256-0123456789"));
 
+    /// <summary>
+    /// A signed token for the given audience and scopes. <paramref name="lifetime"/> can be negative to make an
+    /// expired token.
+    /// </summary>
     public static string Create(string audience, string scope, string clientId = "payment-status-reader", TimeSpan? lifetime = null)
     {
         DateTime now = DateTime.UtcNow;
@@ -29,6 +33,9 @@ internal static class TestTokens
         });
     }
 
+    /// <summary>
+    /// Points JWT validation at the test key and issuer instead of Keycloak's discovery document.
+    /// </summary>
     public static void TrustTestKey(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions options)
     {
         options.Authority = null;

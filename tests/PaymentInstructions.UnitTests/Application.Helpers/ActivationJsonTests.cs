@@ -4,6 +4,14 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Helpers;
 
+/// <summary>
+/// Unit tests for <c>ActivationJson</c>: reading the event id and the full activation from the raw JSON payload,
+/// safely.
+/// </summary>
+/// <remarks>
+/// A payload that isn't valid JSON or has no usable event id returns null instead of throwing, so a bad message can
+/// be rejected cleanly instead of crashing the job.
+/// </remarks>
 public sealed class ActivationJsonTests
 {
     [Fact]

@@ -10,6 +10,15 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Context;
 
+/// <summary>
+/// Tests for <see cref="PaymentInstructionsDbContext"/> against a real SQL Server: what one save writes, and what the
+/// database refuses.
+/// </summary>
+/// <remarks>
+/// The core promise: a status change, its audit row and its outbox event are written in the same save, so there is
+/// never a change without its audit or its event. Also covers the database rules (one live instruction per annuity,
+/// row version) and that the migrations match the code.
+/// </remarks>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
 {
@@ -40,6 +49,9 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Empty(instruction.RecordedTransitions);
     }
 
+    /// <summary>
+    /// Several status changes before one save give one audit row and one event per change, none merged or lost.
+    /// </summary>
     [Fact]
     public async Task SaveChangesAsync_SeveralTransitions_WritesOneAuditRowAndOneEventEach()
     {
@@ -59,6 +71,10 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Equal(3, await check.OutboxMessages.CountAsync());
     }
 
+    /// <summary>
+    /// When a save happens inside an OpenTelemetry trace, the audit row gets the trace id and the event carries the
+    /// trace context, so one payment can be followed across services.
+    /// </summary>
     [Fact]
     public async Task SaveChangesAsync_InsideATrace_StampsTheAuditRowAndTheEventWithIt()
     {
@@ -87,6 +103,14 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Equal(expectedTraceParent, (await check.OutboxMessages.SingleAsync()).TraceParent);
     }
 
+    /// <summary>
+    /// An inconclusive status check is not a status change: it writes a status-check row, but no new audit row or
+    /// event.
+    /// </summary>
+    /// <remarks>
+    /// It also proves the second save doesn't write the first save's 3 audit rows again (still 3 afterwards), because
+    /// the recorded transitions are cleared after a successful save.
+    /// </remarks>
     [Fact]
     public async Task SaveChangesAsync_InconclusiveStatusCheck_WritesACheckRowButNoAuditRowOrEvent()
     {
@@ -134,6 +158,10 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Contains("NotEligible", outbox.Payload, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The filtered unique index <c>UX_PaymentInstruction_ActivePerAnnuity</c> refuses a second live instruction for
+    /// the same annuity, even if the code's own check were bypassed.
+    /// </summary>
     [Fact]
     public async Task SaveChangesAsync_SecondActiveInstructionForTheSameAnnuity_IsRefusedByTheDatabase()
     {
@@ -147,6 +175,9 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         await Assert.ThrowsAsync<DuplicateKeyException>(() => db.SaveChangesAsync());
     }
 
+    /// <summary>
+    /// A Failed instruction is outside that index's filter, so a replacement for the same annuity is allowed.
+    /// </summary>
     [Fact]
     public async Task SaveChangesAsync_PreviousInstructionFailed_AllowsANewOneForTheSameAnnuity()
     {
@@ -164,6 +195,10 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Equal(2, await db.PaymentInstructions.CountAsync());
     }
 
+    /// <summary>
+    /// Optimistic concurrency: two workers load the same row and both change it; the second save fails because the
+    /// row version changed. This is what stops two workers acting on one instruction.
+    /// </summary>
     [Fact]
     public async Task SaveChangesAsync_TwoWorkersUpdateTheSameRow_SecondIsRefusedByRowVersion()
     {
@@ -186,6 +221,10 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         await Assert.ThrowsAsync<ConcurrencyConflictException>(() => second.SaveChangesAsync());
     }
 
+    /// <summary>
+    /// The status lookup tables seeded by the migrations have exactly the same ids and names as the C# enums, so a
+    /// new enum value can't be forgotten in the database.
+    /// </summary>
     [Fact]
     public async Task Migrations_StatusLookupTables_MatchTheEnumValues()
     {
@@ -199,6 +238,9 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.Equal(Enum.GetValues<InboxMessageStatus>().Select(s => ((byte)s, s.ToString())).OrderBy(x => x.Item1), inboxStatuses.OrderBy(x => x.Id));
     }
 
+    /// <summary>
+    /// Fails if someone changed an entity or mapping without adding a migration.
+    /// </summary>
     [Fact]
     public async Task Migrations_Model_HasNoPendingChanges()
     {
@@ -207,6 +249,9 @@ public sealed class PaymentInstructionsDbContextTests(SqlServerFixture sql)
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
+    /// <summary>
+    /// The SQL views show status names instead of numbers, for anyone reading the tables in SSMS.
+    /// </summary>
     [Fact]
     public async Task Views_ShowStatusNamesForSsms()
     {

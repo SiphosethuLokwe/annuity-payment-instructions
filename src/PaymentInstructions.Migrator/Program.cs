@@ -23,6 +23,8 @@ MigratorOptions options = builder.Configuration.GetSection(MigratorOptions.Secti
 string connectionString = builder.Configuration.GetConnectionString(MigratorOptions.ConnectionStringName)
     ?? throw new InvalidOperationException($"ConnectionStrings:{MigratorOptions.ConnectionStringName} is not set.");
 
+// Step 1: apply any migrations not yet in the database (EF records applied ones in __EFMigrationsHistory, so a
+// re-run is safe). Empty Kafka options: no events are written here.
 await using (PaymentInstructionsDbContext db = new(
     new DbContextOptionsBuilder<PaymentInstructionsDbContext>().UseSqlServer(connectionString).Options,
     Microsoft.Extensions.Options.Options.Create(new KafkaTopicOptions())))
@@ -32,6 +34,8 @@ await using (PaymentInstructionsDbContext db = new(
     await db.Database.MigrateAsync();
 }
 
+// Step 2: make sure the application's login exists with read/write rights only. Plain ADO.NET, because this is
+// server-level DDL, not something EF models.
 await using (SqlConnection connection = new(connectionString))
 {
     await connection.OpenAsync();

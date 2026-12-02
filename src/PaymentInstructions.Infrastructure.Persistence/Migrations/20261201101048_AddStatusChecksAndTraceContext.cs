@@ -5,7 +5,11 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace PaymentInstructions.Infrastructure.Persistence.Migrations
 {
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds the <c>PaymentInstructionStatusCheck</c> table (one row per inconclusive status check) with an SSMS view, and
+    /// a <c>TraceParent</c> column on the working and archive tables, so background work joins the trace of the
+    /// activation that started it.
+    /// </summary>
     public partial class AddStatusChecksAndTraceContext : Migration
     {
         private const string AddArchiveTraceParent = @"

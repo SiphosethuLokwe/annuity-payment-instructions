@@ -5,6 +5,13 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Gateway.Tests.Support;
 
+/// <summary>
+/// Mints signed JWTs for tests, shaped like Keycloak's (issuer, audience, <c>scope</c>, <c>azp</c>), signed with a
+/// test key the gateway is told to trust.
+/// </summary>
+/// <remarks>
+/// Lets each test choose the scope, client and audience to prove one rule at a time, without a running Keycloak.
+/// </remarks>
 internal static class TestTokens
 {
     public const string Issuer = "https://test-issuer/realms/annuities";

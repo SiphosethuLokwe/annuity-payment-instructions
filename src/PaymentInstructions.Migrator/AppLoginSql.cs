@@ -1,5 +1,10 @@
 namespace PaymentInstructions.Migrator;
 
+/// <summary>
+/// The SQL that creates (or updates) the application's own database login, with only the rights it needs:
+/// read and write data, and take numbers from the reference sequence. It cannot create, alter or drop tables.
+/// </summary>
+/// <remarks>Run by the Migrator's <c>Program</c> after the migrations, using the more powerful migration login.</remarks>
 internal static class AppLoginSql
 {
     // Login name and password arrive as parameters; QUOTENAME quotes them inside the dynamic DDL,

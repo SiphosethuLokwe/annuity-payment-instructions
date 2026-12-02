@@ -64,6 +64,9 @@ public sealed class DependencyRuleTests
         Assert.DoesNotContain(ReferencesOf(project), name => name.StartsWith(Prefix + "Presentation.", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// No project may use MediatR or FluentAssertions, whose newer versions need a paid commercial licence.
+    /// </summary>
     [Theory]
     [MemberData(nameof(All))]
     public void NoProject_ReferencesCommercialLicencePackages(string project)
@@ -74,6 +77,9 @@ public sealed class DependencyRuleTests
         Assert.DoesNotContain("FluentAssertions", references);
     }
 
+    /// <summary>
+    /// The names of the assemblies a project references, read from the compiled assembly.
+    /// </summary>
     private static string[] ReferencesOf(string project) =>
         [.. Assembly.Load(Prefix + project).GetReferencedAssemblies().Select(a => a.Name!)];
 }

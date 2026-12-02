@@ -16,6 +16,10 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// is at least once (a crash after Kafka confirms but before the commit resends the batch); consumers
 /// de-duplicate on eventId and order by statusVersion.
 /// </summary>
+/// <remarks>
+/// Job 5, run every second by <c>OutboxPublisherWorker</c>. The outbox exists because the database and Kafka can't
+/// share one transaction: the event is saved with the change, and this job sends it afterwards.
+/// </remarks>
 public sealed class PublishOutboxHandler(
     IOutboxStore store,
     IEventPublisher publisher,
@@ -27,6 +31,10 @@ public sealed class PublishOutboxHandler(
 {
     private const int LastErrorMaxLength = 500;
 
+    /// <summary>
+    /// One run: publishes what it can, then updates the "oldest unpublished event" age metric (an alert fires if
+    /// events are stuck). Returns how many were published.
+    /// </summary>
     public async Task<int> PublishUnsentEventsAsync(CancellationToken cancellationToken)
     {
         int published = await unitOfWork.ExecuteInTransactionAsync(PublishWhileHoldingTheLockAsync, cancellationToken);
@@ -38,6 +46,13 @@ public sealed class PublishOutboxHandler(
         return published;
     }
 
+    /// <summary>
+    /// Inside the transaction: take the publisher lock (<c>sp_getapplock</c>) or skip, read the oldest unsent rows,
+    /// send them in order, mark each published once Kafka confirms. Stops at the first failure.
+    /// </summary>
+    /// <remarks>
+    /// The lock is released when the transaction ends. Rows sent before a failure are still committed as published.
+    /// </remarks>
     private async Task<int> PublishWhileHoldingTheLockAsync(CancellationToken cancellationToken)
     {
         if (!await store.TryTakePublisherLockAsync(cancellationToken))
@@ -61,6 +76,8 @@ public sealed class PublishOutboxHandler(
                 logger.LogError(ex, "Could not publish outbox message {OutboxMessageId} ({EventType}) to {Topic}; will retry in order", envelope.Id, envelope.EventType, envelope.Topic);
                 string error = ex.Message.Length > LastErrorMaxLength ? ex.Message[..LastErrorMaxLength] : ex.Message;
                 await store.RecordPublishFailureAsync(envelope.Id, error, cancellationToken);
+
+                // Stop here: sending later events now would let them overtake this one.
                 break;
             }
 

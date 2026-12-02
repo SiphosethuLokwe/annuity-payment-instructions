@@ -7,11 +7,26 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>
+/// Tests for <see cref="ArchiveStore"/>: moving finished rows from the working tables into the <c>archive</c> schema.
+/// </summary>
+/// <remarks>
+/// Only finished rows older than the cut-off move (Processed inbox messages, rejected messages, published outbox
+/// events). Rows still in progress or recent ones stay, and the move happens in batches so it never locks the tables
+/// for long.
+/// </remarks>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class ArchiveStoreTests(SqlServerFixture sql)
 {
+    /// <summary>
+    /// Rows finished before this time are old enough to archive.
+    /// </summary>
     private static readonly DateTime CutOff = Builders.Now.AddDays(1);
 
+    /// <summary>
+    /// Only Processed messages move. Received (still to do) and Failed (someone may need to look at it) stay in the
+    /// inbox.
+    /// </summary>
     [Fact]
     public async Task ArchiveInboxBatchAsync_MovesOnlyProcessedRowsOlderThanTheCutOff()
     {
@@ -71,6 +86,9 @@ public sealed class ArchiveStoreTests(SqlServerFixture sql)
         Assert.Equal(0, moved);
     }
 
+    /// <summary>
+    /// An event that hasn't been sent yet must never be archived, or it would never be sent.
+    /// </summary>
     [Fact]
     public async Task ArchiveOutboxBatchAsync_MovesPublishedRowsAndNeverUnpublishedOnes()
     {

@@ -5,8 +5,13 @@ using PaymentInstructions.Infrastructure.Persistence.Constants;
 
 namespace PaymentInstructions.Infrastructure.Persistence.Mappings;
 
+/// <summary>
+/// How <c>RejectedInboxMessage</c> maps to its table: activations that were refused, kept with the original payload
+/// and the reason, so the inbox only holds work in progress.
+/// </summary>
 internal sealed class RejectedInboxMessageConfiguration : IEntityTypeConfiguration<RejectedInboxMessage>
 {
+    /// <summary>Called by EF Core when it builds the model.</summary>
     public void Configure(EntityTypeBuilder<RejectedInboxMessage> builder)
     {
         builder.ToTable(TableNames.RejectedInboxMessage);

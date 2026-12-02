@@ -10,6 +10,13 @@ using MockPaymentService.Tests.Support;
 
 namespace MockPaymentService.Tests.Security;
 
+/// <summary>
+/// Security tests for the mock Payment Service, matching what the real one is assumed to enforce.
+/// </summary>
+/// <remarks>
+/// POST needs <c>payments.submit</c>, GET needs <c>payments.read</c>, and the token's audience must be
+/// <c>payment-service</c>. No token or wrong audience is 401; wrong scope is 403; a refused request stores nothing.
+/// </remarks>
 public sealed class SecuritySetupTests : IDisposable
 {
     private readonly MockPaymentServiceFactory _factory = new();
@@ -50,6 +57,9 @@ public sealed class SecuritySetupTests : IDisposable
         Assert.Empty(await _client.ListPaymentsAsync());
     }
 
+    /// <summary>
+    /// A token issued for our own API (audience <c>payment-instruction-api</c>) must not work at the Payment Service.
+    /// </summary>
     [Fact]
     public async Task Submit_TokenForOtherAudience_ReturnsUnauthorized()
     {
@@ -60,6 +70,9 @@ public sealed class SecuritySetupTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    /// <summary>
+    /// Our service asks Keycloak for both scopes in one token; this proves such a token is accepted.
+    /// </summary>
     [Fact]
     public async Task Submit_TokenWithBothScopes_ReturnsOk()
     {
@@ -98,6 +111,10 @@ public sealed class SecuritySetupTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    /// <summary>
+    /// When <c>Auth:MetadataAddress</c> is set, signing keys are fetched from that internal address while the
+    /// expected issuer stays the public authority. Needed in Docker.
+    /// </summary>
     [Fact]
     public void AddSecurity_MetadataAddressConfigured_UsesItForDiscovery()
     {
@@ -113,6 +130,10 @@ public sealed class SecuritySetupTests : IDisposable
         Assert.Equal("http://keycloak:8080/realms/annuities", options.Authority);
     }
 
+    /// <summary>
+    /// Without an override, the discovery address is the standard <c>.well-known/openid-configuration</c> under the
+    /// authority.
+    /// </summary>
     [Fact]
     public void AddSecurity_MetadataAddressNotConfigured_DerivesItFromAuthority()
     {

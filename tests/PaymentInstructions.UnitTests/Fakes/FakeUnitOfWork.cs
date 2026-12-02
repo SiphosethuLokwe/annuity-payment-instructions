@@ -7,16 +7,34 @@ namespace PaymentInstructions.UnitTests.Fakes;
 /// <summary>Collects what a real save would turn into audit rows and outbox events.</summary>
 internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructions, FakeInboxRepository inbox) : IPaymentInstructionsUnitOfWork
 {
+    /// <summary>
+    /// Every status change that was saved: what the real save would write as audit rows and outbox events.
+    /// </summary>
     public List<(string Reference, StatusTransition Transition)> SavedTransitions { get; } = [];
 
+    /// <summary>
+    /// Every inconclusive status check that was saved.
+    /// </summary>
     public List<(string Reference, StatusCheck Check)> SavedChecks { get; } = [];
 
+    /// <summary>
+    /// Successful saves.
+    /// </summary>
     public int SaveCount { get; private set; }
 
+    /// <summary>
+    /// How many times the handler threw away its changes after a failure.
+    /// </summary>
     public int DiscardCount { get; private set; }
 
+    /// <summary>
+    /// How many times work ran inside a transaction (the claims).
+    /// </summary>
     public int TransactionCount { get; private set; }
 
+    /// <summary>
+    /// Makes the next save throw this exception once.
+    /// </summary>
     public Exception? FailNextSaveWith { get; set; }
 
     /// <summary>Fails the save with this 1-based number (counting every attempted save).</summary>
@@ -24,6 +42,10 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
 
     private int _attemptedSaves;
 
+    /// <summary>
+    /// Fails if a failure was set up; otherwise commits the staged inbox changes and moves the recorded transitions,
+    /// checks and rejections into the "saved" lists, clearing them on the entities just as the real DbContext does.
+    /// </summary>
     public Task SaveChangesAsync(CancellationToken cancellationToken)
     {
         _attemptedSaves++;
@@ -54,14 +76,23 @@ internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructio
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Rejections that were saved; the real save writes a rejection event for each.
+    /// </summary>
     public List<RejectedInboxMessage> SavedRejections { get; } = [];
 
+    /// <summary>
+    /// Counts the transaction and runs the work; no real transaction.
+    /// </summary>
     public Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
     {
         TransactionCount++;
         return work(cancellationToken);
     }
 
+    /// <summary>
+    /// Throws away staged inbox changes and counts the discard.
+    /// </summary>
     public void DiscardChanges()
     {
         inbox.DiscardPending();

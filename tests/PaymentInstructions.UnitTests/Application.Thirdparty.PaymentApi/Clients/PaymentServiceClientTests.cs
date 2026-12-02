@@ -15,8 +15,20 @@ using PaymentInstructions.UnitTests.Support;
 
 namespace PaymentInstructions.UnitTests.Application.Thirdparty.PaymentApi.Clients;
 
+/// <summary>
+/// Unit tests for <c>PaymentServiceClient</c>: how each Payment Service response is classified. This is the heart of
+/// "never pay twice".
+/// </summary>
+/// <remarks>
+/// Three buckets: definitely not processed, so safe to retry (TransientFailure); definitely refused (Rejected); and
+/// could have been processed, so check before doing anything (Unknown). Some tests go through the real Polly pipeline
+/// to prove the POST is never retried automatically while the read-only GET is.
+/// </remarks>
 public sealed class PaymentServiceClientTests
 {
+    /// <summary>
+    /// The P-12345 payment used by every submit test.
+    /// </summary>
     private static readonly PaymentSubmission Submission = new()
     {
         Reference = "P-12345",
@@ -57,6 +69,10 @@ public sealed class PaymentServiceClientTests
         Assert.Equal("INVALID_BANK_ACCOUNT", outcome.Code);
     }
 
+    /// <summary>
+    /// <c>IDEMPOTENCY_KEY_REUSED</c> means the Payment Service already has something under this reference, so it is
+    /// not treated as a clean rejection: it goes to Unknown and the status is checked.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_IdempotencyKeyReusedWithADifferentBody_IsUnknownNotRejected()
     {
@@ -67,6 +83,10 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(SubmissionOutcomeKind.Unknown, outcome.Kind);
     }
 
+    /// <summary>
+    /// A 500, 502, 504 or 501 can come back after the payment was already processed, so they mean Unknown, not
+    /// "retry".
+    /// </summary>
     [Theory]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]
@@ -82,6 +102,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal($"HTTP_{(int)status}", outcome.Code);
     }
 
+    /// <summary>
+    /// 503, 429, 408, 401 and 403 mean the request was turned away before processing, so a retry later is safe.
+    /// </summary>
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.TooManyRequests)]
@@ -98,6 +121,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal($"HTTP_{(int)status}", outcome.Code);
     }
 
+    /// <summary>
+    /// A 409 may mean the same request is already being processed, so check first.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_Conflict_IsUnknownSoItIsCheckedFirst()
     {
@@ -108,6 +134,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(SubmissionOutcomeKind.Unknown, outcome.Kind);
     }
 
+    /// <summary>
+    /// The connection was never made, so the request can't have arrived: safe to retry.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_ConnectionRefused_IsTransientBecauseNothingWasSent()
     {
@@ -119,6 +148,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(PaymentServiceOutcomeCodes.ConnectionRefused, outcome.Code);
     }
 
+    /// <summary>
+    /// The request went out and the connection dropped before the answer, so it may have been processed: Unknown.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_ConnectionDroppedAfterSending_IsUnknown()
     {
@@ -130,6 +162,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(PaymentServiceOutcomeCodes.ConnectionDropped, outcome.Code);
     }
 
+    /// <summary>
+    /// If Keycloak can't give us a token, the request is never sent, so it is a safe retry.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_TokenUnavailable_IsTransientBecauseNothingWasSent()
     {
@@ -141,6 +176,10 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(PaymentServiceOutcomeCodes.TokenUnavailable, outcome.Code);
     }
 
+    /// <summary>
+    /// Through the real Polly pipeline: the call times out, the result is Unknown, and exactly one request was sent.
+    /// The POST is never retried automatically.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_ThroughTheResiliencePipeline_TimeoutIsUnknownAndThePostIsNeverRetried()
     {
@@ -153,6 +192,10 @@ public sealed class PaymentServiceClientTests
         Assert.Single(handler.Requests);
     }
 
+    /// <summary>
+    /// Even a 503 (safe to retry) is not retried inside the call; the retry is scheduled in the database instead, so
+    /// it survives a restart and has backoff.
+    /// </summary>
     [Fact]
     public async Task SubmitAsync_ThroughTheResiliencePipeline_ServerErrorIsNotRetriedInProcess()
     {
@@ -164,6 +207,9 @@ public sealed class PaymentServiceClientTests
         Assert.Single(handler.Requests);
     }
 
+    /// <summary>
+    /// The status GET only reads, so Polly may retry it straight away: a 503 then a 200 gives the answer in one call.
+    /// </summary>
     [Fact]
     public async Task GetStatusAsync_ThroughTheResiliencePipeline_RetriesTransientErrorsBecauseReadsAreSafe()
     {
@@ -200,6 +246,10 @@ public sealed class PaymentServiceClientTests
         Assert.Equal("INVALID_BANK_ACCOUNT", lookup.Code);
     }
 
+    /// <summary>
+    /// 404 on the status check means the Payment Service never received the payment, which reconciliation uses to
+    /// resend safely.
+    /// </summary>
     [Fact]
     public async Task GetStatusAsync_NotFound_MeansNeverReceived()
     {
@@ -220,6 +270,9 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(StatusLookupKind.Inconclusive, lookup.Kind);
     }
 
+    /// <summary>
+    /// Still "Processing" is not an answer yet; check again later.
+    /// </summary>
     [Fact]
     public async Task GetStatusAsync_StillProcessing_IsInconclusive()
     {
@@ -230,12 +283,19 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(StatusLookupKind.Inconclusive, lookup.Kind);
     }
 
+    /// <summary>
+    /// The client on its own, talking to the stub handler, with no retry or timeout pipeline.
+    /// </summary>
     private static PaymentServiceClient Client(StubHttpHandler handler) =>
         new(
             new HttpClient(handler) { BaseAddress = new Uri("http://payment-service") },
             new Mock<IPaymentInstructionMetrics>().Object,
             NullLogger<PaymentServiceClient>.Instance);
 
+    /// <summary>
+    /// The client as registered in production, with the real Polly pipeline (300 ms timeout, short retry delay),
+    /// talking to the stub handler.
+    /// </summary>
     private static IPaymentServiceClient PipelineClient(StubHttpHandler handler)
     {
         ServiceCollection services = new();

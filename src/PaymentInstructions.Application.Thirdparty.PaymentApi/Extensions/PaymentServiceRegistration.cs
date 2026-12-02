@@ -10,8 +10,10 @@ using Polly;
 
 namespace PaymentInstructions.Application.Thirdparty.PaymentApi.Extensions;
 
+/// <summary>Registers the Payment Service client and its resilience pipeline with dependency injection.</summary>
 public static class PaymentServiceRegistration
 {
+    /// <summary>The name of the resilience pipeline; it shows up in Polly's logs and metrics.</summary>
     public const string PipelineName = "payment-service";
 
     /// <summary>
@@ -19,18 +21,32 @@ public static class PaymentServiceRegistration
     /// retried POST would hide an unknown outcome. Retrying submissions is the workflow's job, after the
     /// state has been recorded.
     /// </summary>
+    /// <remarks>
+    /// Called by <c>DependencyRegistration</c> (Presentation.Api), which then adds the bearer token handler.
+    /// Binds and validates <see cref="PaymentServiceOptions"/> on start, so a missing base address stops the app.
+    /// </remarks>
     public static IHttpClientBuilder AddPaymentApi(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<PaymentServiceOptions>().Bind(configuration.GetSection(PaymentServiceOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();
         return services.AddPaymentServiceHttpClient();
     }
 
+    /// <summary>
+    /// Registers <see cref="PaymentServiceClient"/> as a typed <c>HttpClient</c> with the resilience pipeline, without
+    /// binding options.
+    /// </summary>
+    /// <remarks>
+    /// Split from <see cref="AddPaymentApi"/> so <c>PaymentServiceClientTests</c> can build the real pipeline with a
+    /// fake HTTP handler underneath.
+    /// </remarks>
     public static IHttpClientBuilder AddPaymentServiceHttpClient(this IServiceCollection services)
     {
         IHttpClientBuilder builder = services.AddHttpClient<IPaymentServiceClient, PaymentServiceClient>((provider, http) =>
         {
             PaymentServiceOptions options = provider.GetRequiredService<IOptions<PaymentServiceOptions>>().Value;
             http.BaseAddress = options.BaseAddress;
+
+            // HttpClient's own 100 s timeout is switched off; the pipeline's per-attempt timeout is the one that counts.
             http.Timeout = Timeout.InfiniteTimeSpan;
         });
 
@@ -39,6 +55,8 @@ public static class PaymentServiceRegistration
             PaymentServiceOptions options = context.ServiceProvider.GetRequiredService<IOptions<PaymentServiceOptions>>().Value;
             IPaymentInstructionMetrics metrics = context.ServiceProvider.GetRequiredService<IPaymentInstructionMetrics>();
 
+            // 1. Retry: only GETs (status checks), only transient errors, with a growing, jittered wait.
+            //    Polly needs at least 1 attempt configured, so StatusRetries = 0 is handled in ShouldHandle instead.
             pipeline.AddRetry(new HttpRetryStrategyOptions
             {
                 MaxRetryAttempts = Math.Max(1, options.StatusRetries),
@@ -51,6 +69,9 @@ public static class PaymentServiceRegistration
                     && HttpClientResiliencePredicates.IsTransient(args.Outcome)),
             });
 
+            // 2. Circuit breaker: if too many calls fail, stop calling for a while (BrokenCircuitException, which the
+            //    client reports as CIRCUIT_OPEN) instead of piling onto a service that is down. The open/closed state
+            //    is exported as a metric for alerting.
             pipeline.AddCircuitBreaker(new HttpCircuitBreakerStrategyOptions
             {
                 FailureRatio = options.CircuitFailureRatio,
@@ -69,6 +90,7 @@ public static class PaymentServiceRegistration
                 },
             });
 
+            // 3. Timeout per attempt (innermost), so each retry gets its own full time (TimeoutRejectedException).
             pipeline.AddTimeout(options.AttemptTimeout);
         });
 

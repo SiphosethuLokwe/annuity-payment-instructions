@@ -12,9 +12,15 @@ using PaymentInstructions.Infrastructure.Persistence.Extensions;
 
 namespace PaymentInstructions.Presentation.Api.Dependencies;
 
+/// <summary>The composition root: the one place the API wires every project together.</summary>
 internal static class DependencyRegistration
 {
     /// <summary>Wires the projects together; each project registers its own services.</summary>
+    /// <remarks>
+    /// Called by <c>Program.BuildAsync</c>. <c>TimeProvider</c> and <c>IRandomSource</c> are registered here so tests
+    /// can swap in a fake clock and fixed randomness. <c>BearerTokenHandler</c> is added to the Payment Service
+    /// HttpClient, so every call to it carries our Keycloak token.
+    /// </remarks>
     public static IServiceCollection AddPaymentInstructionServices(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton(TimeProvider.System);

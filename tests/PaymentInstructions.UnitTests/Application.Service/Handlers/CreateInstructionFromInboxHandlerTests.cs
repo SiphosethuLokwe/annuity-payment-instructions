@@ -13,6 +13,15 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>CreateInstructionFromInboxHandler</c>, the inbox job that turns a saved activation into a
+/// Pending payment instruction.
+/// </summary>
+/// <remarks>
+/// For each due message it checks the payload, the schema version and the annuity's eligibility, then either creates
+/// the instruction and marks the message Processed, rejects it with a reason, or (if the annuity system is down)
+/// leaves it to retry. Uses in-memory fakes and a fixed clock.
+/// </remarks>
 public sealed class CreateInstructionFromInboxHandlerTests
 {
     private readonly FakeInboxRepository _inbox = new();
@@ -22,11 +31,18 @@ public sealed class CreateInstructionFromInboxHandlerTests
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
+    /// <summary>
+    /// Wires a fake unit of work to the fake repositories so saves can be counted and made to fail.
+    /// </summary>
     public CreateInstructionFromInboxHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
     }
 
+    /// <summary>
+    /// The trace context from the Kafka message is copied onto the instruction, so submission and reconciliation
+    /// later join the same trace.
+    /// </summary>
     [Fact]
     public async Task ProcessDueAsync_ActivationArrivedWithATraceParent_InstructionKeepsItForLaterSteps()
     {
@@ -75,6 +91,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Rejected}"));
     }
 
+    /// <summary>
+    /// The claim (lock rows, push their next attempt forward, save) happens in one transaction. If that save fails,
+    /// the changes are discarded, the message stays Received and the failure is counted.
+    /// </summary>
     [Fact]
     public async Task CreateInstructionsFromInboxAsync_Claim_LocksAndSavesInsideOneUnitOfWorkTransaction()
     {
@@ -89,6 +109,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(1, _metrics.Count($"worker_failure:{WorkerNames.InstructionCreator}"));
     }
 
+    /// <summary>
+    /// A rejection moves the message out of the inbox into the rejected table and writes the rejection event in one
+    /// save, so there is never a rejection without its event.
+    /// </summary>
     [Fact]
     public async Task CreateInstructionsFromInboxAsync_Rejected_MovesTheMessageOutOfTheInboxInTheSameSave()
     {
@@ -106,6 +130,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(2, _unitOfWork.SaveCount); // the claim, then the move + rejection event in one save
     }
 
+    /// <summary>
+    /// A copy of an event that was already rejected is just removed, counted as a duplicate, without a second
+    /// rejection event.
+    /// </summary>
     [Fact]
     public async Task CreateInstructionsFromInboxAsync_EventAlreadyRejected_RemovesTheRedeliveredCopyWithoutANewRejection()
     {
@@ -168,6 +196,9 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(InboxRejectionReason.AnnuityNotFound, RejectedReason());
     }
 
+    /// <summary>
+    /// Only one live instruction per annuity: a second activation for the same annuity is rejected, not paid twice.
+    /// </summary>
     [Fact]
     public async Task ProcessDueAsync_AnnuityAlreadyHasAnActiveInstruction_RejectsTheSecond()
     {
@@ -180,6 +211,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Single(_instructions.Instructions);
     }
 
+    /// <summary>
+    /// If the annuity system can't be reached, that is temporary: the message stays Received with a later next
+    /// attempt, instead of being rejected.
+    /// </summary>
     [Fact]
     public async Task ProcessDueAsync_EligibilityUnavailable_KeepsTheMessageAndRetriesLater()
     {
@@ -195,6 +230,9 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Retry}"));
     }
 
+    /// <summary>
+    /// After the attempt limit the message is marked Failed so it stops being retried and someone can look at it.
+    /// </summary>
     [Fact]
     public async Task ProcessDueAsync_EligibilityUnavailablePastTheLimit_MarksTheMessageFailed()
     {
@@ -210,6 +248,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Failed}"));
     }
 
+    /// <summary>
+    /// If saving one message's result fails, its changes are thrown away, the error is counted and the job goes on
+    /// with the rest of the batch instead of crashing.
+    /// </summary>
     [Fact]
     public async Task ProcessDueAsync_SaveFails_DiscardsChangesCountsTheErrorAndCarriesOn()
     {
@@ -232,6 +274,10 @@ public sealed class CreateInstructionFromInboxHandlerTests
         Assert.Equal(0, _unitOfWork.SaveCount);
     }
 
+    /// <summary>
+    /// Builds the handler with the fakes, the real validator, references P-12345, P-12346... and the given
+    /// eligibility attempt limit.
+    /// </summary>
     private CreateInstructionFromInboxHandler Handler(int maxEligibilityAttempts = 5) =>
         new(
             _inbox,
@@ -246,8 +292,14 @@ public sealed class CreateInstructionFromInboxHandlerTests
             _metrics,
             NullLogger<CreateInstructionFromInboxHandler>.Instance);
 
+    /// <summary>
+    /// Puts a valid activation in the inbox as JSON, as the Kafka consumer would.
+    /// </summary>
     private Task<InboxMessage> Receive(AnnuityActivatedV1 activation) => ReceiveRaw(TestData.Json(activation), activation.EventId);
 
+    /// <summary>
+    /// Puts any payload in the inbox at the next offset.
+    /// </summary>
     private async Task<InboxMessage> ReceiveRaw(string payload, Guid? eventId, string? traceParent = null)
     {
         InboxMessage message = InboxMessage.Receive(eventId, "annuities.activated.v1", 0, _inbox.Messages.Count, payload, TestData.Now, traceParent);
@@ -255,5 +307,8 @@ public sealed class CreateInstructionFromInboxHandlerTests
         return await Task.FromResult(message);
     }
 
+    /// <summary>
+    /// The reason of the single rejected message; fails if there isn't exactly one.
+    /// </summary>
     private InboxRejectionReason RejectedReason() => Assert.Single(_inbox.Rejected).Reason;
 }

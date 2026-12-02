@@ -11,6 +11,10 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// Moves finished inbox and outbox rows past their retention into the archive schema, in small batches.
 /// Unfinished rows are never touched (the store's SQL only selects Processed/Rejected and published rows).
 /// </summary>
+/// <remarks>
+/// Job 6, run once a day by <c>ArchiveWorker</c>. Keeps the live tables small so the jobs' queries stay fast, while
+/// keeping the history in the archive schema.
+/// </remarks>
 public sealed class ArchiveFinishedMessagesHandler(
     IArchiveStore store,
     IOptions<ArchiveOptions> options,
@@ -20,6 +24,14 @@ public sealed class ArchiveFinishedMessagesHandler(
 {
     private readonly ArchiveOptions _options = options.Value;
 
+    /// <summary>
+    /// Archives the inbox, the rejected inbox and the outbox, each in batches, and returns how many rows moved.
+    /// </summary>
+    /// <remarks>
+    /// Refuses to run if inbox retention isn't longer than Kafka's retention for the activation topic: otherwise a
+    /// redelivered old message could find no inbox row, look new and create a second instruction. (Startup checks the
+    /// same rule.)
+    /// </remarks>
     public async Task<ArchiveRunResult> ArchiveFinishedMessagesAsync(CancellationToken cancellationToken)
     {
         if (!_options.InboxRetentionIsSafe)
@@ -59,6 +71,10 @@ public sealed class ArchiveFinishedMessagesHandler(
         return new ArchiveRunResult { InboxRows = inboxRows, RejectedRows = rejectedRows, OutboxRows = outboxRows };
     }
 
+    /// <summary>
+    /// Calls <paramref name="moveBatch"/> repeatedly until a batch comes back short (nothing left) or
+    /// <c>MaxBatchesPerRun</c> is reached. Small batches keep each transaction and its locks short.
+    /// </summary>
     private async Task<int> MoveInBatchesAsync(Func<DateTime, int, CancellationToken, Task<int>> moveBatch, DateTime olderThanUtc, CancellationToken cancellationToken)
     {
         int total = 0;

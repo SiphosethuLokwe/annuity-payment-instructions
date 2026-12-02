@@ -17,6 +17,10 @@ public static class InstructionTracing
 
     private static readonly ActivitySource Source = new(ActivitySourceName);
 
+    /// <summary>
+    /// Starts a span for one step of one instruction. If <paramref name="traceParent"/> is a valid W3C traceparent the
+    /// span joins that trace; otherwise it starts a new one. Returns null when nothing is listening for traces.
+    /// </summary>
     public static Activity? Start(string operation, string? traceParent) =>
         ActivityContext.TryParse(traceParent, null, out ActivityContext parent)
             ? Source.StartActivity(operation, ActivityKind.Internal, parent)

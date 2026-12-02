@@ -6,8 +6,16 @@ using PaymentInstructions.Infrastructure.Kafka.Factories;
 
 namespace PaymentInstructions.Infrastructure.Kafka.HealthChecks;
 
+/// <summary>
+/// The "is Kafka reachable?" part of <c>/health/ready</c>: asks the brokers for metadata and is healthy if at least
+/// one broker answers within <c>Kafka:HealthCheckTimeout</c>.
+/// </summary>
 internal sealed class KafkaHealthCheck(KafkaClientConfigFactory configFactory, IOptions<KafkaOptions> options) : IHealthCheck
 {
+    /// <summary>
+    /// Builds a short-lived admin client and asks for cluster metadata. <c>GetMetadata</c> blocks, so it runs on
+    /// <c>Task.Run</c> to keep the request thread free.
+    /// </summary>
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         try

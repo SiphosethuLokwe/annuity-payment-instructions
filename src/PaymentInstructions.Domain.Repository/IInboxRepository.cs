@@ -17,9 +17,18 @@ public interface IInboxRepository
     /// </summary>
     Task<IReadOnlyList<InboxMessage>> LockDueAsync(int batchSize, DateTime nowUtc, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Loads one inbox message by id, or null if it has gone. Used by <c>CreateInstructionFromInboxHandler</c> to load
+    /// each claimed message on its own, so one bad message doesn't spoil the rest of the batch.
+    /// </summary>
     Task<InboxMessage?> GetAsync(long id, CancellationToken cancellationToken);
 
     /// <summary>True when the same event (or, without an event id, the same Kafka position) was already rejected.</summary>
+    /// <remarks>
+    /// Needed because a rejected message leaves the inbox, so the inbox's unique indexes can no longer catch a
+    /// redelivery of it. Checked by <c>AnnuityActivatedHandler</c> (before saving) and by
+    /// <c>CreateInstructionFromInboxHandler</c> (for a copy that slipped in while the original was being rejected).
+    /// </remarks>
     Task<bool> IsAlreadyRejectedAsync(InboxMessage message, CancellationToken cancellationToken);
 
     /// <summary>

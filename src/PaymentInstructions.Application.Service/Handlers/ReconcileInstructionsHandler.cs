@@ -19,6 +19,10 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// Payment Service what happened. It never resends: "never received" returns the instruction to Pending,
 /// and the submission worker resends it with the same reference.
 /// </summary>
+/// <remarks>
+/// Job 4, run every second by <c>InstructionReconcilerWorker</c>. This is what makes a timeout (the P-12345 case)
+/// safe: we find out what really happened before doing anything else.
+/// </remarks>
 public sealed class ReconcileInstructionsHandler(
     IPaymentInstructionRepository instructions,
     IPaymentInstructionsUnitOfWork unitOfWork,
@@ -33,6 +37,10 @@ public sealed class ReconcileInstructionsHandler(
 
     private readonly ProcessingOptions _options = options.Value;
 
+    /// <summary>
+    /// One run: claims due Unknown instructions (and stuck Submitting ones), then checks each with the Payment Service.
+    /// Returns how many were checked.
+    /// </summary>
     public async Task<int> ReconcileUnknownInstructionsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<PaymentInstruction> claimed = await ClaimUnknownInstructionsAsync(cancellationToken);
@@ -62,6 +70,14 @@ public sealed class ReconcileInstructionsHandler(
         return reconciled;
     }
 
+    /// <summary>
+    /// In one short transaction: lock due rows (Unknown and due, or Submitting with an expired lease), turn the stuck
+    /// Submitting ones into Unknown, push every row's next attempt 30 s ahead (<c>Defer</c>), save, commit.
+    /// </summary>
+    /// <remarks>
+    /// Saving here changes each row's RowVersion. That is what stops a paused submit worker: its lease renewal save
+    /// now fails and it doesn't send.
+    /// </remarks>
     private async Task<IReadOnlyList<PaymentInstruction>> ClaimUnknownInstructionsAsync(CancellationToken cancellationToken)
     {
         try
@@ -97,6 +113,14 @@ public sealed class ReconcileInstructionsHandler(
         }
     }
 
+    /// <summary>
+    /// GETs the payment by reference and acts on the answer: paid = Succeeded, refused = Failed, 404 (never received)
+    /// = Pending to resend with the same reference, no clear answer = stay Unknown and check again later.
+    /// </summary>
+    /// <remarks>
+    /// "Paid" without a payment id is treated as no clear answer: we only mark Succeeded with proof. After 10 checks
+    /// with no clear answer the instruction goes to ManualReview, logged as an error.
+    /// </remarks>
     private async Task CheckStatusWithPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         StatusLookup lookup = await paymentService.GetStatusAsync(instruction.Reference, cancellationToken);

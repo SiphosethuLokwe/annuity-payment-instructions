@@ -4,6 +4,9 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>
+/// Tests that references come from the SQL Server sequence: P-12345 first, then one higher each time, never repeated.
+/// </summary>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class ReferenceGeneratorTests(SqlServerFixture sql)
 {

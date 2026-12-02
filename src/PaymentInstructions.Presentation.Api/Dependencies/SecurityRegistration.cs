@@ -11,6 +11,17 @@ namespace PaymentInstructions.Presentation.Api.Dependencies;
 /// </summary>
 internal static class SecurityRegistration
 {
+    /// <summary>
+    /// JWT bearer authentication against Keycloak, and the two authorization policies: <c>StatusRead</c> (scope
+    /// <c>payment-instructions.read</c>) and <c>ManualReview</c> (scope <c>payment-instructions.review</c>).
+    /// </summary>
+    /// <remarks>
+    /// Called by <c>Program.BuildAsync</c>. The token's issuer, audience and expiry are all checked, with 30 seconds
+    /// of allowed clock difference. <c>MapInboundClaims = false</c> keeps the claim names as Keycloak sends them
+    /// (<c>scope</c>, <c>azp</c>, <c>sub</c>) instead of renaming them to long Microsoft claim URIs. Settings are
+    /// validated at startup, so a missing authority stops the service instead of letting every request fail.
+    /// No token: 401. Token without the scope: 403.
+    /// </remarks>
     public static IServiceCollection AddStatusApiSecurity(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<AuthOptions>().Bind(configuration.GetSection(AuthOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();

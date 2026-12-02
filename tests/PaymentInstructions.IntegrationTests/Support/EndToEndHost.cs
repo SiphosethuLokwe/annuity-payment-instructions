@@ -17,8 +17,15 @@ namespace PaymentInstructions.IntegrationTests.Support;
 public sealed class EndToEndHost(string connectionString, HttpMessageHandler paymentServiceHandler, IReadOnlyDictionary<string, string?>? overrides = null)
     : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// Every event the outbox job published during the test.
+    /// </summary>
     internal CapturingEventPublisher Publisher { get; } = new();
 
+    /// <summary>
+    /// Short timeouts and backoff so the test runs in seconds, events captured instead of sent to Kafka, a fixed
+    /// token instead of Keycloak, and the Payment Service HTTP client wired straight to the in-process mock.
+    /// </summary>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");

@@ -6,9 +6,16 @@ using PaymentInstructions.IntegrationTests.Support;
 
 namespace PaymentInstructions.IntegrationTests.Infrastructure.Persistence.Repositories;
 
+/// <summary>
+/// Tests for <see cref="PaymentInstructionReadStore"/>, the read-only queries behind the status API and the metrics.
+/// </summary>
 [Collection(SqlServerTestGroup.Name)]
 public sealed class PaymentInstructionReadStoreTests(SqlServerFixture sql)
 {
+    /// <summary>
+    /// For the timeout story (Pending, Submitting, Unknown, Succeeded), the history returns every step in order, with
+    /// status names and who made each change.
+    /// </summary>
     [Fact]
     public async Task GetHistoryAsync_TimeoutScenario_ReturnsEveryChangeInOrderWithNames()
     {
@@ -37,6 +44,9 @@ public sealed class PaymentInstructionReadStoreTests(SqlServerFixture sql)
         Assert.Null(await new PaymentInstructionReadStore(db).GetHistoryAsync(Guid.NewGuid(), CancellationToken.None));
     }
 
+    /// <summary>
+    /// Every status is reported, even with a count of 0, so a dashboard shows "Unknown: 0" rather than nothing.
+    /// </summary>
     [Fact]
     public async Task CountByStatusAsync_ReportsEveryStatusIncludingZeroes()
     {

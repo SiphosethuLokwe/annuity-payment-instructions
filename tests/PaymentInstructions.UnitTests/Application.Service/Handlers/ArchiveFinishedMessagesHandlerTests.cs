@@ -10,12 +10,20 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Service.Handlers;
 
+/// <summary>
+/// Unit tests for <c>ArchiveFinishedMessagesHandler</c>, the nightly job that moves finished inbox, rejected and
+/// outbox rows to the archive schema in batches.
+/// </summary>
 public sealed class ArchiveFinishedMessagesHandlerTests
 {
     private readonly Mock<IArchiveStore> _store = new();
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
+    /// <summary>
+    /// Keeps moving full batches until one comes back short (meaning nothing is left), counts the rows in the metrics
+    /// and records when it last succeeded.
+    /// </summary>
     [Fact]
     public async Task ArchiveAsync_SeveralBatches_LoopsUntilABatchIsShortAndCountsRows()
     {
@@ -55,6 +63,11 @@ public sealed class ArchiveFinishedMessagesHandlerTests
         Assert.Equal(4, _metrics.Count($"archived:{MetricOutcomes.TableRejectedInbox}"));
     }
 
+    /// <summary>
+    /// Safety check: inbox rows must be kept longer than Kafka keeps the activation messages. Otherwise Kafka could
+    /// redeliver an old message after its inbox row was archived, and the duplicate would no longer be recognised.
+    /// With a bad setting the job refuses to run.
+    /// </summary>
     [Fact]
     public async Task ArchiveAsync_InboxRetentionNotLongerThanTheTopicRetention_RefusesToRun()
     {
@@ -65,6 +78,10 @@ public sealed class ArchiveFinishedMessagesHandlerTests
         _store.Verify(s => s.ArchiveInboxBatchAsync(It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// Stops after the maximum number of batches per run, so one run can't keep the tables busy for hours; the rest
+    /// waits for the next night.
+    /// </summary>
     [Fact]
     public async Task ArchiveAsync_EndlessFullBatches_StopsAtTheBatchLimit()
     {
@@ -75,6 +92,9 @@ public sealed class ArchiveFinishedMessagesHandlerTests
         Assert.Equal(30, result.InboxRows);
     }
 
+    /// <summary>
+    /// Builds the handler with the mocked archive store, the given options and a fixed clock.
+    /// </summary>
     private ArchiveFinishedMessagesHandler Handler(ArchiveOptions options) =>
         new(_store.Object, Microsoft.Extensions.Options.Options.Create(options), _time, _metrics, NullLogger<ArchiveFinishedMessagesHandler>.Instance);
 }

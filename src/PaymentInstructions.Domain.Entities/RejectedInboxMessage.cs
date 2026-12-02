@@ -8,10 +8,16 @@ namespace PaymentInstructions.Domain.Entities;
 /// and is kept here with the original payload and the reason. Its EventId and Kafka position still block
 /// a redelivery of the same message.
 /// </summary>
+/// <remarks>
+/// Created by <see cref="InboxMessage.Reject"/>; moved into its table by <c>IInboxRepository.MoveToRejected</c>.
+/// Archived after its retention period by the archive job.
+/// </remarks>
 public sealed class RejectedInboxMessage
 {
+    /// <summary>The longest <see cref="Detail"/> kept; longer text is cut so it fits the column.</summary>
     public const int DetailMaxLength = 500;
 
+    /// <summary>Used only by EF Core when it loads a row. Code must go through <see cref="InboxMessage.Reject"/>.</summary>
     private RejectedInboxMessage()
     {
     }
@@ -29,10 +35,13 @@ public sealed class RejectedInboxMessage
 
     public string Payload { get; private set; } = default!;
 
+    /// <summary>The annuity id from the payload, if it could be read and was a sensible length; otherwise null.</summary>
     public string? AnnuityId { get; private set; }
 
+    /// <summary>The category of rejection.</summary>
     public InboxRejectionReason Reason { get; private set; }
 
+    /// <summary>The details in words, for example which fields failed validation.</summary>
     public string Detail { get; private set; } = default!;
 
     public int ProcessingAttempts { get; private set; }
@@ -41,7 +50,11 @@ public sealed class RejectedInboxMessage
 
     public DateTime RejectedAtUtc { get; private set; }
 
-    /// <summary>Only through <see cref="InboxMessage.Reject"/>, which checks the message is still Received.</summary>
+    /// <summary>
+    /// Copies the inbox message (same id, payload and Kafka position) and adds the reason. Only through
+    /// <see cref="InboxMessage.Reject"/>, which checks the message is still Received. <c>internal</c> so nothing
+    /// else can create one.
+    /// </summary>
     internal static RejectedInboxMessage Create(InboxMessage message, InboxRejectionReason reason, string detail, string? annuityId, DateTime nowUtc) =>
         new()
         {

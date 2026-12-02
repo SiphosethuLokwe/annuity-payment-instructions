@@ -4,6 +4,10 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Domain.Entities;
 
+/// <summary>
+/// Unit tests for <see cref="RejectedInboxMessage"/>: a rejected message keeps the original message, its Kafka
+/// position and why it was rejected, so it can be investigated and its redelivery recognised.
+/// </summary>
 public sealed class RejectedInboxMessageTests
 {
     [Fact]
@@ -27,6 +31,9 @@ public sealed class RejectedInboxMessageTests
         Assert.Equal(TestData.Now.AddSeconds(5), rejected.RejectedAtUtc);
     }
 
+    /// <summary>
+    /// A message too broken to have an event id is still kept, identified by topic, partition and offset.
+    /// </summary>
     [Fact]
     public void Reject_MalformedMessageWithoutAnEventId_IsStillKeptByItsKafkaPosition()
     {
@@ -40,6 +47,9 @@ public sealed class RejectedInboxMessageTests
         Assert.Equal("{broken", rejected.Payload);
     }
 
+    /// <summary>
+    /// A very long rejection detail is cut to the column size instead of failing the save.
+    /// </summary>
     [Fact]
     public void Reject_LongDetail_IsTruncatedToTheColumnLength()
     {

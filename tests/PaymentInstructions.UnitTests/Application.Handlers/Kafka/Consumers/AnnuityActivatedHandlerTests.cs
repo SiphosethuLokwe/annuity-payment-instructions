@@ -10,6 +10,14 @@ using PaymentInstructions.UnitTests.Fakes;
 
 namespace PaymentInstructions.UnitTests.Application.Handlers.Kafka.Consumers;
 
+/// <summary>
+/// Unit tests for <c>AnnuityActivatedHandler</c>, the Kafka consumer step that saves each activation message to the
+/// inbox, untouched, before Kafka is told it was consumed.
+/// </summary>
+/// <remarks>
+/// Duplicates (the same event published twice, a Kafka redelivery, or an event already rejected and moved out of the
+/// inbox) are recognised and reported as Duplicate instead of being saved again.
+/// </remarks>
 public sealed class StoreActivationMessageHandlerTests
 {
     private readonly FakeInboxRepository _inbox = new();
@@ -17,6 +25,9 @@ public sealed class StoreActivationMessageHandlerTests
     private readonly FakeUnitOfWork _unitOfWork;
     private readonly AnnuityActivatedHandler _handler;
 
+    /// <summary>
+    /// Wires the handler to in-memory fakes and a fixed clock.
+    /// </summary>
     public StoreActivationMessageHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(new FakePaymentInstructionRepository(), _inbox);
@@ -42,6 +53,10 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Equal(traceParent, Assert.Single(_inbox.Messages).TraceParent);
     }
 
+    /// <summary>
+    /// If the database's unique index refuses the row (a duplicate that raced past the checks), the handler throws
+    /// away its pending change and reports Duplicate rather than failing the consumer.
+    /// </summary>
     [Fact]
     public async Task SaveToInboxAsync_UniqueIndexRefusesTheMessage_DiscardsItAndReportsDuplicate()
     {
@@ -83,6 +98,10 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Equal(1, _metrics.Count($"inbox_received:{MetricOutcomes.Duplicate}"));
     }
 
+    /// <summary>
+    /// Even a broken message with no event id is recognised on redelivery by its Kafka position (topic, partition,
+    /// offset).
+    /// </summary>
     [Fact]
     public async Task HandleAsync_KafkaRedeliversAMalformedMessage_SavesOnce()
     {
@@ -95,6 +114,10 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Null(saved.EventId);
     }
 
+    /// <summary>
+    /// A rejected message no longer sits in the inbox, so the handler also checks the rejected table. Otherwise a
+    /// republished rejected event would be processed again.
+    /// </summary>
     [Fact]
     public async Task SaveToInboxAsync_EventWasAlreadyRejectedAndMovedOut_ReportsDuplicate()
     {
@@ -108,6 +131,9 @@ public sealed class StoreActivationMessageHandlerTests
         Assert.Empty(_inbox.Messages);
     }
 
+    /// <summary>
+    /// A message as it comes off the activations topic, at the given offset.
+    /// </summary>
     private static ConsumedMessage Message(long offset, string payload, string? traceParent = null) => new()
     {
         Topic = "annuities.activated.v1",

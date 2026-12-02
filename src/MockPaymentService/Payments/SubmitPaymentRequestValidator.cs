@@ -1,49 +1,33 @@
-using System.Text.Json;
+using FluentValidation;
 
 namespace MockPaymentService.Payments;
 
-internal static class SubmitPaymentRequestValidator
+/// <summary>Checks a <c>POST /payments</c> body the way a real provider would, so a bad request gets 400.</summary>
+/// <remarks>
+/// Shape and format only, like the main service's validators. Used by <c>PaymentEndpoints.SubmitAsync</c> before
+/// anything is stored. The payment day allows 1 to 31 because a real provider would; our own service only sends 1 to 28.
+/// </remarks>
+internal sealed class SubmitPaymentRequestValidator : AbstractValidator<SubmitPaymentRequest>
 {
-    public const int MaxIdempotencyKeyLength = 128;
-
     private const int CurrencyCodeLength = 3;
     private const int FirstPaymentDay = 1;
     private const int LastPaymentDay = 31;
 
-    public static IReadOnlyDictionary<string, string[]> Validate(SubmitPaymentRequest request)
+    /// <summary>
+    /// Sets up the rules. <c>CascadeMode.Stop</c> means each field reports only its first problem.
+    /// </summary>
+    public SubmitPaymentRequestValidator()
     {
-        Dictionary<string, string[]> errors = [];
-        RequireText(errors, nameof(SubmitPaymentRequest.Reference), request.Reference);
-        RequireText(errors, nameof(SubmitPaymentRequest.AnnuityId), request.AnnuityId);
-        RequireText(errors, nameof(SubmitPaymentRequest.Frequency), request.Frequency);
-        RequireText(errors, nameof(SubmitPaymentRequest.BankAccountId), request.BankAccountId);
+        RuleLevelCascadeMode = CascadeMode.Stop;
 
-        if (request.Amount <= 0)
-        {
-            errors[FieldName(nameof(SubmitPaymentRequest.Amount))] = ["Amount must be greater than zero."];
-        }
-
-        if (request.Currency?.Length != CurrencyCodeLength)
-        {
-            errors[FieldName(nameof(SubmitPaymentRequest.Currency))] = ["Currency must be a three-letter ISO 4217 code."];
-        }
-
-        if (request.PaymentDay is < FirstPaymentDay or > LastPaymentDay)
-        {
-            errors[FieldName(nameof(SubmitPaymentRequest.PaymentDay))] =
-                [$"Payment day must be between {FirstPaymentDay} and {LastPaymentDay}."];
-        }
-
-        return errors;
+        RuleFor(x => x.Reference).NotEmpty();
+        RuleFor(x => x.AnnuityId).NotEmpty();
+        RuleFor(x => x.Frequency).NotEmpty();
+        RuleFor(x => x.BankAccountId).NotEmpty();
+        RuleFor(x => x.Amount).GreaterThan(0);
+        RuleFor(x => x.Currency)
+            .NotEmpty()
+            .Length(CurrencyCodeLength).WithMessage("Currency must be a three-letter ISO 4217 code.");
+        RuleFor(x => x.PaymentDay).InclusiveBetween(FirstPaymentDay, LastPaymentDay);
     }
-
-    private static void RequireText(Dictionary<string, string[]> errors, string propertyName, string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            errors[FieldName(propertyName)] = [$"{propertyName} is required."];
-        }
-    }
-
-    private static string FieldName(string propertyName) => JsonNamingPolicy.CamelCase.ConvertName(propertyName);
 }

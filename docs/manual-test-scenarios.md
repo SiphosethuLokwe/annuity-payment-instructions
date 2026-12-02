@@ -42,7 +42,29 @@ Produce each message in **Kafka UI**, step through the service in **Visual Studi
    - History: `GET http://localhost:8080/api/v1/payment-instructions/{id}/history` (the `id` from the status call).
    - Without the header: `401` from the gateway.
 
-## 2. Producing in Kafka UI
+## 2. Or: one script per scenario (VS Code terminal)
+
+Instead of pasting JSON into Kafka UI, run the scenario's script in the VS Code terminal (Git Bash). It sets the mock Payment Service, publishes the message(s) with a new eventId and a new annuity id (so you can run it again without a reset), and prints which `Debug: <job> only` profile to run next, in order, with what you should see and where to break.
+
+| Scenario | Script |
+|---|---|
+| A. Normal payment | `scripts/scenarios/a-normal-payment.sh` |
+| B. Processed, response lost (P-12345) | `scripts/scenarios/b-response-lost-p12345.sh` |
+| C. Timed out, never received | `scripts/scenarios/c-timeout-never-received.sh` |
+| D. Payment Service rejects it | `scripts/scenarios/d-payment-rejected.sh` |
+| E. Payment Service down, then ManualReview | `scripts/scenarios/e-payment-service-down.sh` |
+| F. Duplicate event | `scripts/scenarios/f-duplicate-event.sh` |
+| G. Annuity already has an active instruction | `scripts/scenarios/g-active-instruction-exists.sh` |
+| H. Malformed message | `scripts/scenarios/h-malformed-message.sh` |
+| I. Invalid payload | `scripts/scenarios/i-invalid-payload.sh` |
+| J. Unsupported schema version | `scripts/scenarios/j-unsupported-schema.sh` |
+| K. Not eligible (suspended) | `scripts/scenarios/k-not-eligible.sh` |
+| L. Annuity unknown | `scripts/scenarios/l-annuity-unknown.sh` |
+| M. Eligibility service unavailable | `scripts/scenarios/m-eligibility-unavailable.sh` |
+
+Start from a clean database with `scripts/reset-data.sh -y` if you want the first instruction to be P-12345. Messages wait in Kafka, and rows wait in the database between jobs, so you can publish first and start the profiles afterwards.
+
+## 3. Producing in Kafka UI
 
 Topics → `annuities.activated.v1` → **Produce Message**:
 - **Key:** the annuity id (e.g. `ANN-600001`). Key and value serde: **String**. Leave the partition empty.
@@ -54,7 +76,7 @@ scripts/mock-behaviour.sh process-then-timeout       # or: curl -X POST http://l
 scripts/mock-behaviour.sh clear                      # back to normal
 ```
 
-## 3. Scenarios
+## 4. Scenarios
 
 ### A. Normal payment
 Mock: normal (`scripts/mock-behaviour.sh clear`). Key `ANN-600001`:
@@ -144,7 +166,7 @@ Key `ANN-503503`:
 ```
 Expect: **not** rejected. It stays `Received` in `vw_InboxMessage`; `ProcessingAttempts` goes up with growing waits; after 5 attempts the inbox row is **Failed** (`ELIGIBILITY_UNAVAILABLE`) for a person to resolve (about 2.5 minutes).
 
-## 4. Back to normal
+## 5. Back to normal
 ```bash
 scripts/mock-behaviour.sh clear
 docker compose up -d payment-instructions gateway      # the gateway goes back to the container

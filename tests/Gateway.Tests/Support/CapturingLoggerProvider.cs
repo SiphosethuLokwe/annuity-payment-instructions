@@ -3,6 +3,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Gateway.Tests.Support;
 
+/// <summary>
+/// A logger that keeps every log line in memory so tests can assert on what was logged (level and message).
+/// </summary>
 public sealed class CapturingLoggerProvider : ILoggerProvider
 {
     private readonly ConcurrentQueue<CapturedLog> _logs = new();
@@ -15,6 +18,10 @@ public sealed class CapturingLoggerProvider : ILoggerProvider
     {
     }
 
+    /// <summary>
+    /// The logger handed out per category; it formats each message and adds it to the shared queue. Thread-safe,
+    /// because requests run in parallel.
+    /// </summary>
     private sealed class CapturingLogger(string category, ConcurrentQueue<CapturedLog> logs) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state)
@@ -32,6 +39,9 @@ public sealed class CapturingLoggerProvider : ILoggerProvider
     }
 }
 
+/// <summary>
+/// One captured log line: category, level and formatted message.
+/// </summary>
 public sealed record CapturedLog
 {
     public required string Category { get; init; }

@@ -2,6 +2,10 @@ using PaymentInstructions.Infrastructure.Vault.Models;
 
 namespace PaymentInstructions.UnitTests.Infrastructure.Vault.Models;
 
+/// <summary>
+/// Unit tests for <c>VaultReference</c>: config values written as <c>VAULT:path:key</c> are recognised and replaced
+/// with the secret from Vault at startup, so no secret sits in config files.
+/// </summary>
 public sealed class VaultReferenceTests
 {
     [Fact]

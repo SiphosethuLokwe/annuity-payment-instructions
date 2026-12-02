@@ -5,6 +5,10 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace MockPaymentService.Tests.Support;
 
+/// <summary>
+/// Mints signed JWTs for tests, shaped like Keycloak's, with audience <c>payment-service</c> by default and a test
+/// key the mock is told to trust. Tests choose the scope and audience to prove one rule at a time.
+/// </summary>
 internal static class TestTokens
 {
     public const string Issuer = "https://test-issuer/realms/annuities";

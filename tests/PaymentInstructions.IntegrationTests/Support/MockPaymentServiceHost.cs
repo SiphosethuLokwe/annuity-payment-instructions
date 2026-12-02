@@ -11,6 +11,10 @@ namespace PaymentInstructions.IntegrationTests.Support;
 /// <summary>The real mock Payment Service, in process, trusting the test signing key.</summary>
 public sealed class MockPaymentServiceHost(TimeSpan timeoutDelay) : WebApplicationFactory<MockPaymentService.Program>
 {
+    /// <summary>
+    /// Sets the audience and issuer the mock expects, how long it holds a "slow" or "process-then-timeout" response,
+    /// and trusts the test signing key instead of Keycloak.
+    /// </summary>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");

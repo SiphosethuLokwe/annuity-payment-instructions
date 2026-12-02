@@ -22,7 +22,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 920px; margin: 0 auto; padding: 32px 16px 80px; }
+main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 80px; }
 h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; }
 h2 { font-size: 1.4rem; margin: 48px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 h3 { font-size: 1.1rem; margin: 24px 0 8px; }
@@ -44,7 +44,10 @@ a { color: var(--accent); }
 .step b { display: block; }
 .arrow { align-self: center; color: var(--muted); font-size: 1.3rem; }
 @media (max-width: 600px) { .arrow { transform: rotate(90deg); width: 100%; text-align: center; } }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; margin: 10px 0; }
+td code, th code { overflow-wrap: anywhere; }
+td, th { overflow-wrap: break-word; hyphens: auto; }
+@media (max-width: 600px) { table { font-size: 0.84rem; } th, td { padding: 6px 7px; } }
 table { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font-size: 0.94rem; }
 th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 th { background: var(--soft); }
@@ -57,7 +60,7 @@ summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
 details p, details ul { margin: 6px 0; }
 pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 0.86rem; line-height: 1.45; }
 .src { color: var(--muted); font-size: 0.88rem; margin: 4px 0 2px; }
-td pre { margin: 0; font-size: 0.8rem; }
+td pre { margin: 0; font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 </style>
 </head>
@@ -85,6 +88,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#walkthrough">The 15-minute walkthrough: the brief, bullet by bullet</a></li>
   <li><a href="#payloads">What every message looks like</a></li>
   <li><a href="#review-changes">What the review changed, and why</a></li>
+  <li><a href="#status-codes">HTTP status codes, one by one</a></li>
 </ol>
 </nav>
 
@@ -196,6 +200,78 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 
 <p>There is also a small seventh helper, the <b>status gauge</b>, which only counts instructions per status for the dashboards (Prometheus). It changes nothing.</p>
 
+<h3 id="job-indexes">The indexes the jobs depend on</h3>
+<p>Each job runs every second, so each one must find its work with a <b>seek</b> on a small index, never a scan of the table. Four kinds of index are used:</p>
+<ul>
+<li><b>Clustered primary key</b>: the table itself is stored in this order. One per table.</li>
+<li><b>Unique</b> (<code>UX_</code>): the database refuses a second row with the same value. These are <b>rules</b>, not just speed-ups: they stop duplicates even if the code has a bug or two workers race.</li>
+<li><b>Filtered</b> (<code>WHERE</code> on the index): only rows matching the filter are in the index. The jobs only want <i>unfinished</i> rows, so the index stays small however much history builds up, and it's only updated when an unfinished row changes.</li>
+<li><b>Covering</b> (<code>INCLUDE</code>): an extra column is stored in the index, so the query can check it without going back to the table.</li>
+</ul>
+<div class="table-wrap"><table>
+<tr><th>Job</th><th>Index</th><th>Columns</th><th>Type</th><th>Why</th></tr>
+<tr><td rowspan="3"><b>1. Activation consumer</b></td><td><code>PK_InboxMessage</code></td><td><code>Id</code> (bigint identity)</td><td>Clustered primary key</td><td>Ever-increasing, so new rows go at the end of the table: no page splits on a table that is written constantly.</td></tr>
+<tr><td><code>UX_InboxMessage_EventId</code></td><td><code>EventId</code></td><td>Unique, filtered (<code>EventId IS NOT NULL</code>)</td><td><b>Duplicate detector:</b> the same event sent twice is refused by the database. Filtered so messages too broken to have an id can still be saved (SQL Server allows only one NULL in a plain unique index).</td></tr>
+<tr><td><code>UX_InboxMessage_Topic_Partition_Offset</code></td><td><code>Topic, Partition, Offset</code></td><td>Unique, composite</td><td><b>Redelivery detector:</b> the same Kafka message delivered twice (after a restart) is refused, even when it has no event id.</td></tr>
+<tr><td rowspan="5"><b>2. Instruction creator</b></td><td><code>IX_InboxMessage_Due</code></td><td><code>NextAttemptAtUtc</code></td><td>Filtered (<code>StatusId = 1</code>, Received)</td><td>Finds "Received and due now" with a seek, ordered by due time. Processed rows (the vast majority) are not in it.</td></tr>
+<tr><td><code>UX_PaymentInstruction_SourceEventId</code></td><td><code>SourceEventId</code></td><td>Unique</td><td>One instruction per activation event, so a retried creation can't make a second one.</td></tr>
+<tr><td><code>UX_PaymentInstruction_ActivePerAnnuity</code></td><td><code>AnnuityId</code></td><td>Unique, filtered (<code>StatusId</code> not Failed or Cancelled)</td><td><b>One live instruction per annuity.</b> Failed and Cancelled rows are left out, so a new activation can replace them, but two live ones can never exist.</td></tr>
+<tr><td><code>UX_PaymentInstruction_Reference</code></td><td><code>Reference</code></td><td>Unique</td><td>The reference is the idempotency key sent to the Payment Service, so it must never repeat.</td></tr>
+<tr><td><code>PK_PaymentInstruction</code></td><td><code>Id</code> (GUID v7)</td><td>Clustered primary key</td><td>The id is created in code, so the instruction, its audit rows and its outbox event can all be built before the single save.</td></tr>
+<tr><td rowspan="3"><b>3. Submitter</b><br><b>4. Reconciler</b></td><td><code>IX_PaymentInstruction_Due</code></td><td><code>StatusId, NextAttemptAtUtc</code> + <code>INCLUDE (LeaseExpiresAtUtc)</code></td><td>Filtered (<code>StatusId IN (1, 2, 3)</code>), composite, covering</td><td>Both jobs ask "which rows in status X are due?". Status first, then time, gives a seek straight to "Pending, due before now" (submitter) or "Unknown, due before now" (reconciler). The lease is included so the reconciler's second question, "Submitting with an expired lease?", is answered from the index too. Succeeded, Failed and Cancelled rows are not in it, so it stays the size of today's work.</td></tr>
+<tr><td><code>UX_PaymentInstructionAudit_PaymentInstructionId_StatusVersion</code></td><td><code>PaymentInstructionId, StatusVersion</code></td><td>Unique, composite</td><td>Each status change writes exactly one audit row. Two writers recording the same version would be refused. It also serves the history API (one instruction's rows, in order).</td></tr>
+<tr><td><code>IX_PaymentInstructionStatusCheck_PaymentInstructionId_CheckedAtUtc</code></td><td><code>PaymentInstructionId, CheckedAtUtc</code></td><td>Composite</td><td>"Show me every inconclusive check for this instruction, in order", for the person investigating at 02:00.</td></tr>
+<tr><td rowspan="2"><b>5. Outbox publisher</b></td><td><code>IX_OutboxMessage_Unpublished</code></td><td><code>Id</code></td><td>Filtered (<code>PublishedAtUtc IS NULL</code>)</td><td>Holds only the events still to send, in the order they were written. The publisher reads it front to back, so events go out in order, and the "oldest unpublished" alert reads the first row.</td></tr>
+<tr><td><code>UX_OutboxMessage_EventId</code></td><td><code>EventId</code></td><td>Unique</td><td>Each event is written once. Consumers use the same id to ignore a re-sent event.</td></tr>
+<tr><td rowspan="4"><b>6. Archive job</b></td><td><code>IX_InboxMessage_Archivable</code></td><td><code>ProcessedAtUtc</code></td><td>Filtered (<code>StatusId = 2</code>, Processed)</td><td>"Processed more than 30 days ago" is a seek. Received and Failed rows are never archived, so they aren't in it.</td></tr>
+<tr><td><code>IX_OutboxMessage_Archivable</code></td><td><code>PublishedAtUtc</code></td><td>Filtered (<code>PublishedAtUtc IS NOT NULL</code>)</td><td>"Published more than N days ago" is a seek. The exact opposite filter to the publisher's index, so the two never overlap.</td></tr>
+<tr><td><code>IX_RejectedInboxMessage_RejectedAtUtc</code></td><td><code>RejectedAtUtc</code></td><td>Non-clustered</td><td>"Rejected more than N days ago" for archiving. (The rejected table also has the same two unique indexes as the inbox, so a rejected message is still recognised if it's redelivered.)</td></tr>
+<tr><td><code>IX_Archive…_EventId</code>, <code>IX_ArchiveOutboxMessage_MessageKey</code></td><td><code>EventId</code> / <code>MessageKey</code></td><td>Non-clustered, <b>not</b> unique</td><td>In the <code>archive</code> schema, for looking up an old message during an investigation. Not unique, because the archive is history: it must accept whatever was moved there.</td></tr>
+</table></div>
+<h3 id="indexes-by-table">Every index, table by table</h3>
+<p>The same indexes as above, grouped by the database table they belong to, plus the primary keys and the two that EF Core added on its own. All primary keys are <b>clustered</b> (SQL Server's default); everything else is <b>non-clustered</b>.</p>
+<div class="table-wrap"><table>
+<tr><th>Table</th><th>Index</th><th>Columns</th><th>Type</th><th>Used by</th></tr>
+<tr><td rowspan="6"><code>dbo.InboxMessage</code></td><td><code>PK_InboxMessage</code></td><td><code>Id</code> (bigint identity)</td><td>Clustered primary key</td><td>Every lookup by id</td></tr>
+<tr><td><code>UX_InboxMessage_EventId</code></td><td><code>EventId</code></td><td>Unique, filtered (<code>EventId IS NOT NULL</code>)</td><td>Job 1: duplicate event</td></tr>
+<tr><td><code>UX_InboxMessage_Topic_Partition_Offset</code></td><td><code>Topic, Partition, Offset</code></td><td>Unique, composite</td><td>Job 1: Kafka redelivery</td></tr>
+<tr><td><code>IX_InboxMessage_Due</code></td><td><code>NextAttemptAtUtc</code></td><td>Filtered (<code>StatusId = 1</code>)</td><td>Job 2: what's due</td></tr>
+<tr><td><code>IX_InboxMessage_Archivable</code></td><td><code>ProcessedAtUtc</code></td><td>Filtered (<code>StatusId = 2</code>)</td><td>Job 6: what to archive</td></tr>
+<tr><td><code>IX_InboxMessage_StatusId</code></td><td><code>StatusId</code></td><td>Foreign key index (added by EF Core)</td><td>The link to the status lookup table</td></tr>
+<tr><td rowspan="4"><code>dbo.RejectedInboxMessage</code></td><td><code>PK_RejectedInboxMessage</code></td><td><code>Id</code> (the id it had in the inbox)</td><td>Clustered primary key</td><td>Tracing a message across both tables</td></tr>
+<tr><td><code>UX_RejectedInboxMessage_EventId</code></td><td><code>EventId</code></td><td>Unique, filtered (<code>EventId IS NOT NULL</code>)</td><td>Job 1: a rejected event sent again is still recognised</td></tr>
+<tr><td><code>UX_RejectedInboxMessage_Topic_Partition_Offset</code></td><td><code>Topic, Partition, Offset</code></td><td>Unique, composite</td><td>Job 1: same, for redelivery</td></tr>
+<tr><td><code>IX_RejectedInboxMessage_RejectedAtUtc</code></td><td><code>RejectedAtUtc</code></td><td>Non-clustered</td><td>Job 6: what to archive</td></tr>
+<tr><td rowspan="5"><code>dbo.PaymentInstruction</code></td><td><code>PK_PaymentInstruction</code></td><td><code>Id</code> (GUID v7, made in code)</td><td>Clustered primary key</td><td>Status API, every save</td></tr>
+<tr><td><code>UX_PaymentInstruction_Reference</code></td><td><code>Reference</code></td><td>Unique</td><td>The idempotency key never repeats</td></tr>
+<tr><td><code>UX_PaymentInstruction_SourceEventId</code></td><td><code>SourceEventId</code></td><td>Unique</td><td>Job 2: one instruction per event</td></tr>
+<tr><td><code>UX_PaymentInstruction_ActivePerAnnuity</code></td><td><code>AnnuityId</code></td><td>Unique, filtered (not Failed or Cancelled)</td><td>Job 2: one live instruction per annuity</td></tr>
+<tr><td><code>IX_PaymentInstruction_Due</code></td><td><code>StatusId, NextAttemptAtUtc</code> + <code>INCLUDE (LeaseExpiresAtUtc)</code></td><td>Filtered (<code>StatusId IN (1, 2, 3)</code>), composite, covering</td><td>Jobs 3 and 4: what's due, expired leases</td></tr>
+<tr><td rowspan="3"><code>dbo.PaymentInstructionAudit</code></td><td><code>PK_PaymentInstructionAudit</code></td><td><code>Id</code> (bigint identity)</td><td>Clustered primary key</td><td>&ndash;</td></tr>
+<tr><td><code>UX_PaymentInstructionAudit_PaymentInstructionId_StatusVersion</code></td><td><code>PaymentInstructionId, StatusVersion</code></td><td>Unique, composite</td><td>One audit row per change; the history API</td></tr>
+<tr><td><code>IX_PaymentInstructionAudit_ToStatusId</code></td><td><code>ToStatusId</code></td><td>Foreign key index (added by EF Core)</td><td>The link to the status lookup table</td></tr>
+<tr><td rowspan="2"><code>dbo.PaymentInstructionStatusCheck</code></td><td><code>PK_PaymentInstructionStatusCheck</code></td><td><code>Id</code> (bigint identity)</td><td>Clustered primary key</td><td>&ndash;</td></tr>
+<tr><td><code>IX_PaymentInstructionStatusCheck_PaymentInstructionId_CheckedAtUtc</code></td><td><code>PaymentInstructionId, CheckedAtUtc</code></td><td>Composite</td><td>One instruction's inconclusive checks, in order</td></tr>
+<tr><td rowspan="4"><code>dbo.OutboxMessage</code></td><td><code>PK_OutboxMessage</code></td><td><code>Id</code> (bigint identity)</td><td>Clustered primary key</td><td>Gives the order events are sent in</td></tr>
+<tr><td><code>UX_OutboxMessage_EventId</code></td><td><code>EventId</code></td><td>Unique</td><td>Each event written once</td></tr>
+<tr><td><code>IX_OutboxMessage_Unpublished</code></td><td><code>Id</code></td><td>Filtered (<code>PublishedAtUtc IS NULL</code>)</td><td>Job 5: what to send, in order</td></tr>
+<tr><td><code>IX_OutboxMessage_Archivable</code></td><td><code>PublishedAtUtc</code></td><td>Filtered (<code>PublishedAtUtc IS NOT NULL</code>)</td><td>Job 6: what to archive</td></tr>
+<tr><td rowspan="2"><code>dbo.InboxMessageStatus</code><br><code>dbo.PaymentInstructionStatus</code></td><td><code>PK_InboxMessageStatus</code>, <code>PK_PaymentInstructionStatus</code></td><td><code>Id</code> (tinyint)</td><td>Clustered primary key</td><td>The status lookups</td></tr>
+<tr><td><code>UX_InboxMessageStatus_Name</code>, <code>UX_PaymentInstructionStatus_Name</code></td><td><code>Name</code></td><td>Unique</td><td>A status name can't be listed twice</td></tr>
+<tr><td rowspan="2"><code>archive.InboxMessage</code></td><td><code>PK_ArchiveInboxMessage</code></td><td><code>Id</code> (copied from the inbox)</td><td>Clustered primary key</td><td>&ndash;</td></tr>
+<tr><td><code>IX_ArchiveInboxMessage_EventId</code></td><td><code>EventId</code></td><td>Non-clustered, not unique</td><td>Finding an old message during an investigation</td></tr>
+<tr><td rowspan="2"><code>archive.RejectedInboxMessage</code></td><td><code>PK_ArchiveRejectedInboxMessage</code></td><td><code>Id</code></td><td>Clustered primary key</td><td>&ndash;</td></tr>
+<tr><td><code>IX_ArchiveRejectedInboxMessage_EventId</code></td><td><code>EventId</code></td><td>Non-clustered, not unique</td><td>Same</td></tr>
+<tr><td rowspan="2"><code>archive.OutboxMessage</code></td><td><code>PK_ArchiveOutboxMessage</code></td><td><code>Id</code></td><td>Clustered primary key</td><td>&ndash;</td></tr>
+<tr><td><code>IX_ArchiveOutboxMessage_MessageKey</code></td><td><code>MessageKey</code></td><td>Non-clustered, not unique</td><td>Every event ever sent for one instruction</td></tr>
+</table></div>
+<p><b>The two EF Core added on its own</b> (<code>IX_InboxMessage_StatusId</code>, <code>IX_PaymentInstructionAudit_ToStatusId</code>): EF indexes every foreign key by default. Here they add little, because the lookup tables have a handful of rows that are never deleted, and they cost a little on every insert. A small tidy-up for production would be to drop them.</p>
+<div class="note"><b>Two details that make the filtered indexes work.</b> (1) The status values in the job queries are written as <b>literals</b> (<code>WHERE [StatusId] = 1</code>), not parameters. SQL Server only uses a filtered index when it can prove, at compile time, that the query's rows are inside the filter; with <code>@status</code> it couldn't. (2) Writing to a table with a filtered index requires <code>SET QUOTED_IDENTIFIER ON</code>, which is why the data-reset script sets it.</div>
+<div class="note"><b>Known gaps, said honestly.</b> (1) <b>The list-by-annuity API</b> (<code>GET ...?annuityId=</code>) filters on <code>AnnuityId</code> for <i>all</i> statuses. The only <code>AnnuityId</code> index is filtered to live instructions, so it can't be used and the query scans the table. Fine at a few thousand rows; in production I'd add <code>IX_PaymentInstruction_AnnuityId (AnnuityId, CreatedAtUtc DESC)</code>. (2) <b>The GUID v7 primary key</b> is time-ordered, but SQL Server sorts <code>uniqueidentifier</code> by its <i>last</i> bytes first, so v7 ids still land at random places in the clustered index and cause page splits. At this volume it doesn't matter. At scale I'd cluster on a <code>bigint</code> identity and keep the GUID as a unique non-clustered key.</div>
+<div class="card"><h3>Stepping through one job at a time</h3>
+<p>All the jobs start together, so breakpoints in a debugger jump between them. To follow <b>one</b> job, run the API with a <code>Debug: &lt;job&gt; only</code> profile in Visual Studio (activation consumer, instruction creator, instruction submitter, instruction reconciler, outbox publisher). Each profile sets <code>Workers__Only__0</code> to that job's name, so only that job starts; the others log "disabled by configuration". Empty <code>Workers:Only</code> (the default) runs everything. A misspelt name stops the service at startup instead of silently running nothing.</p>
+<p><b>A natural walk-through:</b> publish an activation &rarr; run <i>activation consumer only</i> (the inbox row appears, Received) &rarr; switch to <i>instruction creator only</i> (Pending instruction P-xxxxx, audit and outbox rows) &rarr; <i>instruction submitter only</i> (Submitting, then the outcome) &rarr; <i>outbox publisher only</i> (events on Kafka). Each job hands over through the database, which is why this works: the rows just wait for the next job. Stop the compose <code>payment-instructions</code> container first, or it will take the rows before you do. Where: <code>WorkerOptions.Only</code> and <code>IsSelected</code>; checked in <code>PollingWorker.ExecuteAsync</code> and <code>ActivationConsumerWorker.ExecuteAsync</code>.</p></div>
+
 <!-- ============================================================ -->
 <h2 id="statuses">4. The statuses</h2>
 <h3>Inbox message</h3>
@@ -263,7 +339,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <h3>The full list</h3>
 <div class="table-wrap"><table>
 <tr><th>#</th><th>What is retried</th><th>When</th><th>How long, how often</th><th>Then</th><th>Where in the code</th></tr>
-<tr><td>1</td><td><b>Sending a payment</b> (job 3, business)</td><td>The Payment Service <i>didn't act</i>: 5xx, 503, 429, 408, 401/403, connection refused (never sent), circuit open, or no token (nothing sent)</td><td>Back to <b>Pending</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b> attempts.</td><td><b>ManualReview</b> + alert</td><td><code>SubmitDueInstructionsHandler</code>, <code>PaymentInstruction.MarkSubmissionTransientFailure</code>, <code>RetryBackoff</code></td></tr>
+<tr><td>1</td><td><b>Sending a payment</b> (job 3, business)</td><td>The Payment Service <i>didn't act</i>: 503, 429, 408, 401/403, connection refused (never sent), circuit open, or no token (nothing sent)</td><td>Back to <b>Pending</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b> attempts.</td><td><b>ManualReview</b> + alert</td><td><code>SubmitDueInstructionsHandler</code>, <code>PaymentInstruction.MarkSubmissionTransientFailure</code>, <code>RetryBackoff</code></td></tr>
 <tr><td>2</td><td><b>Status check</b> (job 4, business)</td><td>The answer was inconclusive: a timeout, 5xx, or the circuit open on the GET</td><td>Stays <b>Unknown</b>, checked again after the backoff. Max <b>10</b> checks.</td><td><b>ManualReview</b> + alert</td><td><code>ReconcileInstructionsHandler</code>, <code>PaymentInstruction.MarkReconciliationInconclusive</code></td></tr>
 <tr><td>3</td><td><b>Resend after "never received"</b> (job 4 to job 3)</td><td>The status check says the Payment Service has no record of the reference</td><td>Back to <b>Pending</b>, resent with the <b>same reference</b>. Counts toward the 5 submission attempts.</td><td><b>ManualReview</b> if the attempts are used up</td><td><code>PaymentInstruction.MarkNotReceivedByPaymentService</code></td></tr>
 <tr><td>4</td><td><b>Eligibility check</b> (job 2, business)</td><td>The annuity system is unavailable</td><td>The inbox row stays <b>Received</b> with <code>NextAttemptAtUtc</code> = backoff. Max <b>5</b>.</td><td>Inbox <b>Failed</b> + alert</td><td><code>CreateInstructionFromInboxHandler</code> (catches <code>EligibilityUnavailableException</code>)</td></tr>
@@ -306,7 +382,7 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <tr><td class="warn"><b>might have acted</b> (server error)</td><td>500, 502, 504 and any 5xx except 503</td><td><b>Unknown</b>: a proxy may have timed out, or the service may have failed after committing. Reconciliation asks first.</td></tr>
 <tr><td class="warn"><b>might have acted</b></td><td>timeout, connection <i>dropped after sending</i>, 409 / <code>IDEMPOTENCY_KEY_REUSED</code>, an unreadable answer, "paid" without a payment id</td><td><b>Unknown</b>: never resent; reconciliation asks</td></tr>
 </table></div>
-<p>All of this classification is in one place: <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>.</p>
+<p>All of this classification is in one place: <code>Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient.cs</code>. Section 17 lists every status code one by one.</p>
 
 <!-- ============================================================ -->
 <h2 id="concurrency">8. Two workers, one row: concurrency</h2>
@@ -321,6 +397,42 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <h3>2. The lease: "I'm on it; if you don't hear from me in 30 s, assume I'm gone"</h3>
 <p>We never hold a database lock while waiting for the Payment Service (that could take seconds, and would block everything). Instead the worker writes <code>Submitting</code> with <code>LeaseExpiresAtUtc = now + 30 s</code> and commits. If it crashes, the row would otherwise be stuck forever (a <b>lost payment</b>); resetting it blindly could pay twice (a <b>duplicate</b>). So when the lease runs out, reconciliation treats it as Unknown and <b>asks the Payment Service first</b>. A lock dies with the worker; a lease is written down, so it survives a crash.</p>
 <p><b>The lease is renewed just before each call.</b> The submitter claims up to 20 at once but sends them one after another, each allowed 5 s. If the lease were only set at the claim, a slow Payment Service would let the 7th instruction's lease run out (6 &times; 5 s = 30 s) while it was still waiting its turn. The reconciler would then take it ("lease expired, check it"), find nothing at the Payment Service yet, put it back to Pending, and a second submitter could send it while the first was also sending it. Only the idempotency key would stand between us and a double payment. So just before each call the worker renews the lease and saves it. That save uses the row version (card 3): if the reconciler has touched the row since the claim, the save is refused and the worker <b>does not send</b> it (counted as <code>submissions_total{outcome="lease_lost"}</code>).</p>
+</div>
+
+<div class="card">
+<h3 id="why-lease">Why a lease, and who else uses one</h3>
+<p><b>The problem a lease solves:</b> a worker takes a job that runs <i>outside</i> the database (an HTTP call of up to 5 s), and may die halfway. Somebody must be able to tell "still working" from "dead" without asking the worker, because a dead worker can't answer. A lease is a promise with an expiry date: <i>"this is mine until 10:00:30"</i>. Before then, nobody touches it. After it, the worker is presumed gone and someone else may take over. Nothing has to be told that the worker died: time does it.</p>
+
+<p><b>The options we had, and why the lease won:</b></p>
+<div class="table-wrap"><table>
+<tr><th>Option</th><th>What goes wrong</th></tr>
+<tr><td>Hold the database lock (open transaction) during the HTTP call</td><td>A connection and a transaction stay open for seconds per payment, blocking other work. Worse: if the worker crashes, the transaction rolls back and the row is <b>Pending again</b>, so it is <b>resent blindly</b>, which is the P-12345 problem.</td></tr>
+<tr><td>Just mark it <code>Submitting</code>, no expiry</td><td>A crash leaves it Submitting <b>forever</b>: a lost payment that nobody notices until the pensioner phones.</td></tr>
+<tr><td>Mark it <code>Submitting</code>; on startup, reset all Submitting rows</td><td>Which rows were "mine"? With several copies of the service running, one copy's restart would reset rows another copy is working on.</td></tr>
+<tr><td>A separate lock service (ZooKeeper, etcd, Redis)</td><td>It works, but it's another system to run and secure, and the lock would live apart from the row it protects, so they could disagree.</td></tr>
+<tr><td class="ok"><b>A lease on the row</b> (what we chose)</td><td>No connection held during the call. Crash-safe: the expiry is written down, so it survives the worker. Works with any number of copies. No extra infrastructure. And it's visible: <code>SELECT ... WHERE LeaseExpiresAtUtc &lt; now</code> shows every stuck instruction.</td></tr>
+</table></div>
+
+<p><b>Who else relies on this pattern.</b> Leases are the standard answer to "who owns this, and what if they die?" in distributed systems. The idea comes from Gray and Cheriton's paper <i>Leases</i> (SOSP, 1989).</p>
+<div class="table-wrap"><table>
+<tr><th>Where</th><th>What the lease is on</th><th>How it maps to ours</th></tr>
+<tr><td><b>Kubernetes</b>: leader election</td><td><code>kube-scheduler</code> and <code>kube-controller-manager</code> run several copies, but only one may act. They compete for a <code>Lease</code> object (API group <code>coordination.k8s.io</code>). The holder renews it every few seconds (defaults: 15 s lease, renew within 10 s); if it stops, another copy takes over.</td><td>Same shape: an expiry time, renewed while working, taken over when it runs out. Our "leader" is per instruction, not per cluster.</td></tr>
+<tr><td><b>Kubernetes</b>: node heartbeats</td><td>Each kubelet renews a <code>Lease</code> in the <code>kube-node-lease</code> namespace. A node whose lease isn't renewed is marked not ready and its pods are moved.</td><td>"Not heard from in time, so presumed gone." Our reconciler plays the node controller.</td></tr>
+<tr><td><b>AWS SQS</b>: visibility timeout</td><td>A received message is hidden from other consumers for the visibility timeout (default <b>30 s</b>). If it isn't deleted in time, it reappears for someone else. <code>ChangeMessageVisibility</code> extends it while work continues.</td><td>The closest match: our 30 s lease, and our <b>renewal before each call</b> is the same idea as extending visibility. The difference: SQS hands the message straight to the next consumer; we <b>check with the Payment Service first</b>, because a payment may have gone through.</td></tr>
+<tr><td><b>AWS Kinesis Client Library</b></td><td>Each shard of a stream is owned by one worker through a lease row in a DynamoDB table. Workers renew their leases; another worker takes over a shard whose lease expired.</td><td>A lease stored as a <b>database row</b>, exactly like ours, rather than in a lock service.</td></tr>
+<tr><td><b>Amazon DynamoDB Lock Client</b></td><td>A lock is a DynamoDB item with a lease duration and a heartbeat that renews it.</td><td>Same: lock + expiry + renewal, kept in the database.</td></tr>
+<tr><td><b>Azure Service Bus</b> (peek-lock) and <b>Azure Blob Storage</b> leases</td><td>A received message is locked for a lock duration and can be renewed; if the lock expires, it is delivered again. Blob leases are Microsoft's documented way to do leader election (the <i>Leader Election</i> cloud pattern).</td><td>Same pattern on Azure, if the platform is Azure.</td></tr>
+<tr><td><b>Google Chubby</b> (2006 paper)</td><td>The lock service behind Bigtable and GFS master election. Client sessions and master ownership are leases kept alive by keep-alive messages.</td><td>Where the modern lease-based locks come from.</td></tr>
+<tr><td><b>etcd</b> and <b>ZooKeeper</b></td><td>etcd keys can carry a lease with a TTL, kept alive by the client. ZooKeeper's ephemeral nodes vanish when the client's session times out (Kafka used this to elect its controller before KRaft).</td><td>The "separate lock service" option we didn't need.</td></tr>
+</table></div>
+
+<p><b>The known weakness of every lease, and how we cover it.</b> A lease relies on clocks and on the worker noticing in time. A worker can pause (a long garbage collection, a frozen VM) past its expiry, wake up, and still believe it owns the row. Martin Kleppmann's answer (<i>Designing Data-Intensive Applications</i>, and his 2016 post on distributed locking) is a <b>fencing token</b>: a number that changes on each takeover, checked by whatever the worker writes to. We have two:</p>
+<ol>
+<li><b>The row version.</b> Before each call, the worker renews and saves the lease. If the reconciler took the row while the worker was paused, the row version changed and the save fails, so <b>the worker doesn't send</b> (<code>lease_lost</code>). The row version is our fencing token.</li>
+<li><b>The idempotency key.</b> If the worker had already sent before pausing, the Payment Service sees the same reference again and won't pay twice.</li>
+</ol>
+<p><b>Clocks:</b> each copy of the service uses its own clock to set and check leases. Servers kept in sync by NTP differ by milliseconds, far less than 30 s, and if one ever drifted badly, the row version would still stop a double send.</p>
+<p><b>In one line for the interview:</b> "The worker can't hold a database lock across an HTTP call, so it writes a 30-second lease and renews it before each call, the same pattern as SQS visibility timeouts and Kubernetes leader election. If the lease runs out we don't resend; we ask the Payment Service first. The row version acts as the fencing token, so a worker that paused past its lease can't send."</p>
 </div>
 
 <div class="card">
@@ -405,7 +517,8 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <b>Why:</b> the database lock ends at the claim's commit, <i>before</i> the slow HTTP call. The lease covers the call: if no outcome is recorded in time, the worker is presumed dead and reconciliation <b>asks first</b>.<br>
 <b>Renewed before each call:</b> the claim takes up to 20 rows, but they are sent one by one, so <code>SubmitDueInstructionsHandler.TryRenewLeaseAsync</code> renews the lease and saves it just before each call (<code>PaymentInstruction.RenewLease</code>). The save checks the row version, so if the reconciler took the row meanwhile, nothing is sent.<br>
 <b>Where:</b> <code>PaymentInstruction.ClaimForSubmission</code>, <code>RenewLease</code>, <code>IsLeaseExpired</code>, <code>MarkLeaseExpired</code>; the SQL check <code>[StatusId] = 2 AND [LeaseExpiresAtUtc] &lt; @nowUtc</code> in <code>LockDueForReconciliation</code>; set by <code>ProcessingOptions.SubmissionLease</code>.<br>
-<b>Not chosen:</b> holding the database lock during the HTTP call. That keeps a connection and a transaction open for seconds, and a crash rolls the row back to Pending, so it would be <b>resent blindly</b>. Also not chosen for the batch problem: one long lease of 20 &times; 5 s (it would make a real crash wait minutes to be noticed), or claiming one row at a time (20 times the claim queries).</p></div>
+<b>Not chosen:</b> holding the database lock during the HTTP call. That keeps a connection and a transaction open for seconds, and a crash rolls the row back to Pending, so it would be <b>resent blindly</b>. Also not chosen for the batch problem: one long lease of 20 &times; 5 s (it would make a real crash wait minutes to be noticed), or claiming one row at a time (20 times the claim queries).<br>
+<b>Same pattern elsewhere:</b> Kubernetes leader election and node heartbeats, AWS SQS visibility timeouts, Kinesis shard leases, Azure Service Bus peek-lock. See <a href="#why-lease">why a lease, and who else uses one</a> in section 8.</p></div>
 
 <div class="card"><h3>Single publisher (application lock)</h3>
 <p><b>What:</b> the outbox publisher runs each batch inside a transaction that holds the SQL Server lock <code>PaymentInstructions.OutboxPublisher</code> (<code>sp_getapplock</code>, <code>@LockOwner = 'Transaction'</code>, <code>@LockTimeout = 0</code>).<br>
@@ -548,6 +661,26 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 
 <details><summary>Why not just retry the POST? The key makes it safe, doesn't it?</summary>
 <p>The key makes a resend <i>safe</i> if the provider honours it, but resending is still <i>guessing</i>. Asking first has three advantages: we learn the real outcome (and the external payment id); we don't rely on the provider's key retention window (keys often expire after 24 hours); and an Unknown status shows up in metrics and alerts instead of being hidden inside an HTTP retry. So: <b>check first</b>, resend only if the Payment Service says it never received it, and even then with the same key. Defence in depth.</p></details>
+
+<details><summary>Why send our own reference (P-12345) as the <code>Idempotency-Key</code>, and not the annuity id?</summary>
+<p><b>Say this:</b> "An idempotency key has to name <b>one attempt to do one thing</b>: the same on every retry of it, and different for anything new. The annuity id names the <i>annuity</i>, which lives for years and can need more than one payment instruction. So the key is the instruction's reference, which we create once and never reuse."</p>
+<p><b>Simple picture:</b> the annuity id is the person's account number; the reference is the order number. You don't use an account number to stop a double order, because the same customer will order again.</p>
+<p><b>What would go wrong with the annuity id as the key:</b></p>
+<ol>
+<li><b>A replacement would be blocked.</b> If the first instruction Failed (say, a closed bank account) and the client sends a corrected one, the new instruction carries the same annuity id. The Payment Service would say "I've seen this key" and return the <i>old failure</i>, or <code>IDEMPOTENCY_KEY_REUSED</code> because the body changed. The pensioner never gets paid.</li>
+<li><b>Different instructions would look like one.</b> Anything else for the same annuity later (a new bank account, a reinstated annuity, a one-off payment) would collide with the first one.</li>
+<li><b>Keys usually expire.</b> Providers keep idempotency keys for a limited time (Stripe: 24 hours). A key that's meant to be reused for years would silently stop protecting anything once it expired.</li>
+<li><b>It leaks a client identifier.</b> The key appears in logs and dashboards on the provider's side. A meaningless <code>P-12345</code> says nothing about the client.</li>
+</ol>
+<p><b>Why our own reference fits exactly:</b></p>
+<ul>
+<li><b>Same on every retry</b> of one instruction, including a resend after "never received" and an operator's Resend, so a request that lands twice is paid once.</li>
+<li><b>New for every new instruction</b>, from a SQL Server sequence, so a replacement goes through as a new payment.</li>
+<li><b>Ours, and known before the call.</b> It's saved with the instruction before we ever call, so after a timeout we can ask <code>GET /payments/P-12345</code>. If we waited for the provider's payment id, a timeout would leave us with nothing to ask about.</li>
+<li><b>The database guarantees it:</b> <code>UX_PaymentInstruction_Reference</code> makes it impossible for two instructions to share one.</li>
+</ul>
+<p><b>So what stops the same annuity being paid twice?</b> A different rule: <code>UX_PaymentInstruction_ActivePerAnnuity</code> allows only <b>one live instruction per annuity</b>. The annuity id enforces "one at a time"; the reference makes each one safe to retry. Two keys, two jobs.</p>
+<p><b>In one line:</b> "The annuity id says <i>who</i>; the reference says <i>which instruction</i>. Idempotency is about the instruction, so the reference is the key."</p></details>
 
 <details><summary>What if the Payment Service doesn't support idempotency keys or a status lookup?</summary>
 <p>That's assumption A1, and I'd confirm it with the provider first. Without it, an Unknown instruction is <b>never resent automatically</b>. It's held, and resolved against the provider's settlement or report file (a daily reconciliation job), and if that's still unclear it goes to ManualReview. You trade speed for safety, which is the right trade with money. The state machine already supports this; only the reconciliation source changes.</p></details>
@@ -692,10 +825,23 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <div class="table-wrap"><table>
 <tr><th>Alternative</th><th>When it would be the better choice</th></tr>
 <tr><td><b>REST POST</b> from the activation system</td><td>One consumer only, and the caller can retry. Simplest, but it ties their availability to ours, with no fan-out or replay. The design supports it anyway: a POST would write to the same inbox and return <code>202 Accepted</code>.</td></tr>
-<tr><td><b>Azure Service Bus / RabbitMQ</b></td><td>Point-to-point work, built-in dead-lettering, less to operate. If the platform is Azure and doesn't already run Kafka, Service Bus is a credible, cheaper choice, and topics with subscriptions give some fan-out. Replay is weaker.</td></tr>
+<tr><td><b>Azure Service Bus / RabbitMQ</b></td><td>Point-to-point work, built-in dead-lettering, less to operate. If the platform is Azure and doesn't already run Kafka, Service Bus is a credible, cheaper choice, and topics with subscriptions give some fan-out. Replay is weaker. RabbitMQ is compared in detail in the next question.</td></tr>
 <tr><td><b>Batch file / change data capture</b></td><td>Legacy integrations. Simple, but slow (hours, not seconds) and harder to make idempotent per record.</td></tr>
 </table></div>
 <p><b>The design doesn't depend on Kafka.</b> The inbox, outbox, state machine and reconciliation are broker-neutral. Kafka sits behind one consumer class (<code>Infrastructure.Kafka/Consumers/ActivationConsumerWorker.cs</code>) and one interface (<code>Domain.Interfaces/IEventPublisher.cs</code>). <i>"I chose Kafka for event semantics, not throughput. If your platform standard is Service Bus, two adapters change and nothing else does."</i></p></details>
+
+<details><summary>Why not RabbitMQ instead of Kafka?</summary>
+<p><b>RabbitMQ would have worked</b>, and volume isn't the reason: a few thousand annuity payments a day is easy for either. The choice comes from what these messages are. They are <b>events that several systems read and may need to read again</b>. RabbitMQ is built for <b>work that one worker does once</b>.</p>
+<div class="table-wrap"><table>
+<tr><th>What we need</th><th>Kafka</th><th>RabbitMQ</th></tr>
+<tr><td><b>Several systems read the same status events</b> (requirement 7), and more will join later</td><td>Each one joins with its own consumer group and reads the same topic at its own pace. Nothing changes on our side.</td><td>An acknowledged message is gone. Every consumer needs its own queue bound to an exchange, set up in advance, and a new one only sees messages from then on.</td></tr>
+<tr><td><b>Replay</b>: reprocess after a bug fix, or give a new system the history</td><td>The log is kept for its retention period. Reset the offset and read again. The compacted status topic even holds every instruction's latest status.</td><td>No replay. You'd need a separate store, or RabbitMQ Streams, which is Kafka's log model added to RabbitMQ.</td></tr>
+<tr><td><b>Order per instruction</b></td><td>Status events are keyed by instruction id, so one instruction's events land on one partition, in order. The outbox's single-publisher lock protects exactly this.</td><td>One queue is ordered, but competing consumers and redeliveries break the order. It takes single-active-consumer or a consistent-hash exchange to get it back.</td></tr>
+<tr><td><b>What the platform already runs</b></td><td>Insurers usually already run Kafka as their event backbone, and it's what I've built on in production.</td><td>A second broker to operate, secure and monitor.</td></tr>
+</table></div>
+<p><b>Where RabbitMQ is better, honestly:</b> built-in dead-lettering, per-message TTL and delayed retries (with Kafka we built our own: the inbox's <code>Failed</code> state, <code>NextAttemptAtUtc</code> and the dead-letter table); a simpler cluster for a small team (no partitions, KRaft or ACL-per-topic set-up); and command-style work queues, "do this job once, whoever is free". If the platform only ran RabbitMQ, I'd use it and keep everything else the same.</p>
+<p><b>The broker isn't what makes payments safe.</b> The <b>inbox</b> makes processing exactly-once on our side, the <b>outbox</b> makes publishing atomic with the database change, and the <b>idempotency key</b> stops a duplicate payment. All of those work the same on RabbitMQ. Swapping brokers would lose replay and easy fan-out, but not any payment-safety guarantee. Only two classes would change: <code>ActivationConsumerWorker</code> and <code>KafkaEventPublisher</code>.</p>
+<p><b>In one line:</b> "Status events are a log many systems read and may need to replay, and that's what Kafka is for. RabbitMQ suits work queues. Our safety comes from the inbox, the outbox and the idempotency key, so it doesn't depend on which broker we use."</p></details>
 
 <h3>Database</h3>
 <details><summary>Why an EventId on the inbox and a separate Reference? Why not use the annuity id and bank account as the unique key?</summary>
@@ -728,9 +874,120 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <details><summary>Why archive instead of delete?</summary>
 <p>Audit and investigation: the original message and the event history must stay available under the retention policy. Moving to the <code>archive</code> schema keeps the working tables small and fast while keeping every row. Each batch is one <code>DELETE … OUTPUT … INTO</code> statement, so a row is moved exactly once.</p></details>
 
+<details><summary>What is <code>NextAttemptAtUtc</code> for?</summary>
+<p><b>Say this:</b> "It's the time the row is next allowed to be worked on. Every job just asks the database: what's due now? So a retry is a date written on the row, not a timer in memory."</p>
+<p><b>Simple picture:</b> it's a "don't touch me before 10:04" note stuck on each row.</p>
+<p><b>Who sets it, and to what:</b></p>
+<ul>
+<li><b>New row:</b> now, so it's picked up straight away.</li>
+<li><b>Temporary failure</b> (503, annuity system down): now + a growing wait (10 s, 20 s, 40 s… up to 15 min, with a bit of randomness).</li>
+<li><b>Unknown outcome:</b> the time of the next status check.</li>
+<li><b>"Never received" or an operator's Resend:</b> now, send again straight away.</li>
+<li><b>A job claims a batch:</b> now + 30 s, so other copies leave it alone while this one works. If the worker crashes, the row becomes due again after 30 s.</li>
+</ul>
+<p><b>Why not just wait in code (<code>Task.Delay</code>)?</b> Four short reasons:</p>
+<ol>
+<li><b>It survives a restart.</b> A deploy in the middle of a 2-minute wait doesn't lose the retry.</li>
+<li><b>Any copy can do the retry</b>, not just the one that saw the failure.</li>
+<li><b>Nobody is blocked waiting.</b> The worker gets on with other rows.</li>
+<li><b>You can see it.</b> In SSMS: "Pending, next attempt 10:04:20, 3 attempts, last error HTTP_503".</li>
+</ol>
+<p><b>If they push:</b> "One column covers retry, recheck and claim, so each job needs only one small index to find its work."</p></details>
+
+<details><summary>What type of index is <code>IX_InboxMessage_Due</code>, and why?</summary>
+<p><b>Say this:</b> "A non-clustered, filtered index on <code>NextAttemptAtUtc</code>, filtered to <code>StatusId = 1</code>, the messages still waiting. It holds only the work that's left, sorted by when it's due, so the job finds its next batch with a quick seek."</p>
+<pre>CREATE NONCLUSTERED INDEX [IX_InboxMessage_Due]
+    ON [dbo].[InboxMessage] ([NextAttemptAtUtc])
+    WHERE [StatusId] = 1;   -- Received only</pre>
+<ul>
+<li><b>Non-clustered:</b> a separate sorted list pointing to the rows. The table itself is stored by <code>Id</code>.</li>
+<li><b>Filtered:</b> only Received rows are in it. Processed rows, which are almost all of them because we keep them 30 days to catch duplicates, are left out. So the index is the size of the backlog, not the table.</li>
+<li><b>Non-unique:</b> many messages can be due at the same second.</li>
+<li><b>Sorted by due time:</b> the query <code>WHERE StatusId = 1 AND NextAttemptAtUtc &lt;= now ORDER BY NextAttemptAtUtc</code> reads from the top and stops at "now".</li>
+</ul>
+<p><b>The detail that shows you know SQL Server:</b> the query writes <code>StatusId = 1</code> as a fixed value, not a parameter. SQL Server only uses a filtered index if it can see, when it compiles the query, that the query falls inside the filter.</p>
+<p><b>Simple picture:</b> instead of searching the whole filing cabinet every second, the job looks at a small "to do" tray sorted by time.</p></details>
+
 <h3>Security and observability</h3>
 <details><summary>How is the service secured, end to end?</summary>
 <p>HTTP: callers get a Keycloak client-credentials token; the gateway checks issuer, audience, expiry and scope and rate-limits; the service checks the token again. Outgoing: our own token to the Payment Service, cached and refreshed early. Kafka: one SASL user per application, with ACLs (only the activation system may publish activations). SQL: the app login can read and write data but not change the schema. Secrets: Vault, one token and policy per application; nothing in config or images.</p></details>
+
+<details><summary>What is the <code>traceparent</code> for?</summary>
+<p><b>Say this:</b> "It's the thread that ties one payment together across systems and across time. The activation arrives from Kafka with a W3C <code>traceparent</code> header; we keep it on the inbox row and the instruction, so creating, sending and checking the payment, even minutes apart and in different jobs, all join the <b>same trace</b>. One trace id then finds the logs, the trace in Jaeger and the audit rows for that payment."</p>
+<p><b>Simple picture:</b> a parcel's tracking number. Every depot that handles it scans the same number, so you can see the whole journey, even though no depot sees the others.</p>
+<p><b>What it looks like:</b> <code>00-bfe57ee8c08209686a014e53f05a472a-4fa4248ed807f74e-01</code>: version, <b>trace id</b> (the whole journey), span id (this one step), flags.</p>
+<p><b>Where it goes:</b></p>
+<ul>
+<li><b>In:</b> the Kafka header from the activation system, saved on <code>InboxMessage.TraceParent</code>, then copied to <code>PaymentInstruction.TraceParent</code>.</li>
+<li><b>Through:</b> each job starts its span with that as the parent (<code>InstructionTracing.Start</code>), even though the row was picked up later by a different worker. Without it, every job run would be an unrelated trace.</li>
+<li><b>Out:</b> the HTTP call to the Payment Service carries it (OpenTelemetry adds the header), and each outbox row stores it and the publisher sends it as a Kafka header, so the systems that read our status events join the same trace.</li>
+<li><b>Stored:</b> the trace id is on every audit row (<code>vw_PaymentInstructionAudit.TraceId</code>) and every status-check row, and on every log line as <code>@tr</code>.</li>
+</ul>
+<p><b>Known gap, if they ask:</b> the <b>Submitting</b> audit row carries the trace id of the submit job's batch, not the instruction's, because the claim happens for the whole batch before the per-instruction span starts. The other rows all share the instruction's trace id. The fix is small: claim, then set the trace parent on the claim's span per instruction, or record the transition inside the per-instruction span.</p></details>
+
+<details><summary>Something goes wrong in production. How do you find out what happened?</summary>
+<p><b>Say this:</b> "I start from the business key, the annuity id or the P-reference, and the database tells me the current status and every change, who made it, why and with which trace id. With the trace id I open the trace to see every step and the HTTP call to the Payment Service with its status code and timing, and I pull the logs for that trace. If it's still unclear whether the provider paid, I ask the provider, never guess."</p>
+<p><b>Simple picture:</b> the database is the <b>receipt</b> (what happened), the trace is the <b>CCTV footage</b> (how it happened, step by step, with timings), the logs are the <b>notes</b> each step wrote, and the metrics are the <b>alarm</b> that told you to look.</p>
+<p><b>Step by step:</b></p>
+<ol>
+<li><b>How you hear about it.</b> An alert (<code>monitoring/prometheus/alerts.yml</code>): <code>PaymentInstructionInManualReview</code>, <code>PaymentInstructionStuckUnknown</code>, <code>PaymentSubmissionFailureRateHigh</code>, <code>PaymentServiceCircuitOpen</code>, <code>OutboxBacklog</code>, <code>InboxMessagesRejectedOrFailed</code>, <code>WorkerIterationsFailing</code>. Or someone phones: "annuitant ANN-100245 wasn't paid".</li>
+<li><b>Current state.</b> <code>GET /api/v1/payment-instructions?annuityId=ANN-100245</code> through the gateway, or <code>vw_PaymentInstruction</code>: reference, status, <code>LastErrorCode</code> (e.g. <code>TIMEOUT</code>, <code>HTTP_503</code>, <code>INVALID_BANK_ACCOUNT</code>), submission and reconciliation attempts.</li>
+<li><b>What happened, in order.</b> <code>vw_PaymentInstructionAudit</code> for that reference: every status change with who (<code>instruction-submitter</code>, <code>operator:operations-console</code>), the reason and the <b>TraceId</b>. <code>vw_PaymentInstructionStatusCheck</code> shows each inconclusive status check. If there's no instruction at all, look in <code>vw_InboxMessage</code> (still waiting, or Failed) and <code>vw_RejectedInboxMessage</code> (rejected, with the reason).</li>
+<li><b>How it happened.</b> Paste the TraceId into the tracing tool (Jaeger locally; Application Insights, Tempo or Datadog in production): the consume, the create, the HTTP POST with its status code and duration, the status check, the Kafka publish. A 5-second span that ends in a timeout tells you at once it was the P-12345 case.</li>
+<li><b>The detail.</b> Logs are structured JSON. Search by <code>@tr</code> (the trace id) or by <code>InstructionReference</code>: <code>docker compose logs payment-instructions | grep P-12398</code> locally, a query in Kibana, Seq or Log Analytics in production. Every Payment Service call has one line: <code>Payment Service submit for P-12398: Unknown (TIMEOUT)</code>.</li>
+<li><b>Is it us or them?</b> Metrics: Payment Service call duration and outcomes, circuit-breaker state, outbox backlog, inbox rejected or failed. Many instructions failing at once points at the provider; one failing points at its data.</li>
+<li><b>Ask the other side.</b> For an Unknown or a ManualReview, the provider's answer settles it: <code>GET /payments/P-12398</code>, their portal or their settlement report. Then resolve it through manual review (next question).</li>
+</ol>
+<p><b>Why it was built this way:</b> every status change goes through the state machine, so it <b>always</b> has an audit row with the trace id. Nothing changes a status quietly, so the database alone can answer "what happened"; the trace and logs answer "why".</p>
+<p><b>Locally:</b> <code>docker compose --profile observability up -d</code> starts Jaeger (http://localhost:16686) and Prometheus (http://localhost:9090). <code>scripts/show-data.sh</code> prints the tables.</p></details>
+
+<details><summary>Manual review: how does a person get a stuck instruction paid or cancelled?</summary>
+<p><b>Say this:</b> "When the system can't be sure, it stops and hands over to a person: after 5 failed sends or 10 inconclusive status checks the instruction goes to ManualReview, and an alert fires. The operator checks with the provider, then makes one of three decisions through an API: resend, mark it paid, or cancel. The decision goes through the same state machine, so it's audited with the operator's name and the reason, and an event goes out like any other change."</p>
+<p><b>Simple picture:</b> a bank's "referred to a person" queue. The machine never guesses with money; a person looks, decides, and signs it.</p>
+<p><b>How it gets there:</b> <code>MarkSubmissionTransientFailure</code> after the 5th failed send, <code>MarkNotReceivedByPaymentService</code> when the sends are used up, or <code>MarkReconciliationInconclusive</code> after the 10th check.</p>
+<p><b>What the operator does:</b></p>
+<ol>
+<li><b>Look.</b> The alert gives the count; <code>vw_PaymentInstruction WHERE Status = 'ManualReview'</code> gives the references. Read the audit trail and <code>LastErrorCode</code> to see why (see the question above).</li>
+<li><b>Find out the truth from the provider.</b> Their status lookup, portal or settlement report. This is the step that matters: the decision must be based on what the provider says, not on what we hope.</li>
+<li><b>Decide</b>, with <code>POST /api/v1/payment-instructions/{id}/review</code>, body <code>{ "decision": ..., "reason": ..., "externalPaymentId": ... }</code>:</li>
+</ol>
+<div class="table-wrap"><table>
+<tr><th>Decision</th><th>When</th><th>What happens</th></tr>
+<tr><td><code>Resend</code></td><td>The provider confirms it never received it (it was down all morning).</td><td>Back to <b>Pending</b> with the <b>same reference</b> (so the same Idempotency-Key: if it did arrive after all, it can't be paid twice), attempt counts reset to 0, so the normal limits apply again and a further failure comes back to a person, never an endless loop. Sent on the next submit run.</td></tr>
+<tr><td><code>MarkSucceeded</code></td><td>The provider shows it was paid (on their settlement report).</td><td><b>Succeeded</b> with the provider's payment id, which is required. Final.</td></tr>
+<tr><td><code>Cancel</code></td><td>It should not be paid (annuity closed, wrong details); someone else will handle it.</td><td><b>Cancelled</b>. Final. The annuity is free for a new, corrected instruction.</td></tr>
+</table></div>
+<p><b>Who may do it:</b> only the Keycloak client <code>operations-console</code> has the scope <code>payment-instructions.review</code>; the gateway allows POST only on that route, and the service checks the scope again. A reason is always required.</p>
+<p><b>What's recorded:</b> an audit row with actor <code>operator:operations-console</code> and the reason, a status event on Kafka for other systems, and the metric <code>manual_review_decisions_total{decision,outcome}</code>. If the instruction is no longer in ManualReview (someone else got there first), the state machine refuses it with 409, so two operators can't both decide.</p>
+<p><b>Locally:</b></p>
+<pre>scripts/scenarios/e-payment-service-down.sh                       # gets one into ManualReview (about 2.5 min)
+scripts/review.sh P-12403 Resend        "Provider was down; confirmed nothing was received"
+scripts/review.sh P-12403 MarkSucceeded "On the provider's settlement report" PAY-889
+scripts/review.sh P-12403 Cancel        "Annuity closed; claims team to handle"</pre>
+<p><b>If they push, "why not just let it retry for ever?":</b> "A payment that keeps failing usually means something only a person can fix, and retrying blindly risks paying twice or hammering a provider that's down. A limit plus a person is safer and visible."</p>
+<p><b>In production I'd add:</b> a small operations screen on top of this API (list, history, the three buttons), and four-eyes approval for MarkSucceeded and Cancel, because they're final.</p></details>
+
+<details><summary>Before calling the Payment Service, do you get a token from Keycloak?</summary>
+<p><b>Say this:</b> "Yes, but not on every call. The service logs in to Keycloak as itself, with client credentials and a secret from Vault, and asks only for the scopes it needs. It caches the token and refreshes it 30 seconds before it expires. A handler adds it to every Payment Service call. If we can't get a token, nothing is sent, so it's a safe retry."</p>
+<p><b>Simple picture:</b> a staff access card. You collect it once in the morning and tap it at every door, and only the doors you're allowed through open. You don't go back to reception before every door.</p>
+<p><b>Step by step:</b></p>
+<ol>
+<li><b>Startup: the secret comes from Vault.</b> Our Keycloak client is <code>payment-instruction-service</code>. Its secret is blank in <code>appsettings.json</code> and read from Vault when the app starts.</li>
+<li><b>First call: ask Keycloak for a token</b> (OAuth2 client credentials, machine to machine, no user):
+<pre>POST /realms/annuities/protocol/openid-connect/token
+grant_type=client_credentials
+client_id=payment-instruction-service
+client_secret=&lt;from Vault&gt;
+scope=payments.submit payments.read</pre>
+Keycloak returns a signed JWT and how long it's valid (<code>expires_in</code>).</li>
+<li><b>Cache it.</b> <code>ClientCredentialsTokenProvider</code> reuses it until 30 s before expiry. If several calls need a new one at once, a lock (<code>SemaphoreSlim</code>) lets only one ask Keycloak; the others wait and share it.</li>
+<li><b>Attach it.</b> <code>BearerTokenHandler</code> sits in the <code>HttpClient</code> pipeline and adds <code>Authorization: Bearer &lt;token&gt;</code> to every request, next to the <code>Idempotency-Key</code>.</li>
+<li><b>The Payment Service checks it:</b> signed by our Keycloak, audience <code>payment-service</code>, and the right scope: <code>payments.submit</code> for <code>POST /payments</code>, <code>payments.read</code> for <code>GET /payments/{reference}</code>. No token or a bad one: 401. Valid token, wrong scope: 403.</li>
+</ol>
+<p><b>What if Keycloak is down?</b> No token, so the request is never sent (<code>TOKEN_UNAVAILABLE</code>). A submission goes back to Pending with a backoff wait; a status check counts as inconclusive and the instruction stays Unknown. Nothing was sent, so nothing can be paid twice.</p>
+<p><b>Why ask for scopes?</b> Least privilege. The token says exactly what we may do at the Payment Service (submit and read payments), nothing more, and Keycloak only grants a client the scopes it's been assigned.</p>
+<p><b>If they push, "why not fetch a token per call?":</b> "It would put Keycloak on the path of every payment: slower, more load, and one more thing that can fail. A cached token refreshed early gives the same security with one Keycloak call every few minutes."</p>
+<p><b>Don't mix it up with incoming calls:</b> callers of <i>our</i> API bring their own tokens, which the YARP gateway and then the service check (scopes <code>payment-instructions.read</code> / <code>.review</code>). The token above is only for <i>our</i> calls out to the Payment Service.</p></details>
 
 <details><summary>What's in the logs, and what's deliberately not?</summary>
 <p>In: the trace id, event id, instruction reference, status, attempt, error code, deploy version. Not in: names, ID numbers, bank details, or amounts combined with client ids, and never tokens. References let you find everything in the database (under its own access control) without the log itself holding personal data.</p></details>
@@ -742,6 +999,43 @@ The one thing never retried in memory is the <b>payment POST</b>, because a retr
 <p>Correctness: 391 automated tests, including the P-12345 end-to-end test against a real SQL Server and the real mock; concurrency tests on real SQL Server (not an in-memory database, because locking hints and filtered indexes only behave correctly there). Security: gateway tests for 401/403 and scopes; the mock rejects calls without a valid token; live checks for a missing token and a Kafka ACL denial. Alerts: <code>promtool</code> tests.</p></details>
 
 <h3>Design choices and judgement</h3>
+<details><summary>CAP theorem: did you choose consistency or availability?</summary>
+<p><b>Say this:</b> "For the payment itself, consistency over availability, or more exactly <b>safety over liveness</b>: when we can't be sure, we stop and ask rather than act. That's why a timeout is Unknown and not a retry. At the edges we stay available: Kafka holds activations if we're down, and consumers get our status changes a moment later through the outbox. So it's consistent at the core and eventually consistent between services."</p>
+<p><b>Simple picture:</b> paying late can be fixed; paying twice is money gone. So when in doubt, we wait.</p>
+<p><b>Where we chose consistency (stop rather than guess):</b></p>
+<ul>
+<li><b>Payment Service times out (P-12345):</b> no resend. It goes to Unknown and we ask first.</li>
+<li><b>Database down:</b> the jobs do nothing, and the Kafka offset isn't stored, so nothing is processed until it can be recorded.</li>
+<li><b>Two workers, one row:</b> one wins; the other skips it (claim, lease, row version).</li>
+<li><b>No clear answer after 10 checks:</b> a person decides. The system doesn't guess.</li>
+<li><b>Publishing to Kafka:</b> <code>acks=all</code> with idempotence. A send fails rather than lose or duplicate an event.</li>
+</ul>
+<p><b>Where we chose availability (keep going, catch up later):</b></p>
+<ul>
+<li><b>Taking in activations:</b> the activation system publishes to Kafka even while we're down. We catch up when we're back.</li>
+<li><b>Telling other systems:</b> status events go out through the outbox a moment after the change, so consumers are <b>eventually consistent</b> with us.</li>
+<li><b>Us and the Payment Service:</b> we can disagree for a while (Unknown), and reconciliation brings us back in line.</li>
+</ul>
+<p><b>If they push, "isn't CAP only about network partitions?":</b> "Yes. Strictly it's about a replicated data store, and ours is a single SQL Server primary. I'm using it for the trade-off we make when the Payment Service is unreachable: we give up doing it now to be sure we never do it twice. PACELC puts it better: even when nothing is broken, we accept a little delay, the status check, in return for being sure."</p></details>
+
+<details><summary>ACID: where do you rely on database transactions, and where can't you?</summary>
+<p><b>Say this:</b> "Everything that happens inside our database is one ACID transaction: the status change, its audit row and its outbox event are saved together or not at all. The one thing that can't be in a transaction is the call to the Payment Service, because it's another company's system. For that we use a lease, the idempotency key and reconciliation instead of a distributed transaction."</p>
+<p><b>Simple picture:</b> inside our house, everything is all-or-nothing. The moment we post a letter to someone else, we can't take it back, so we write down that we posted it and phone to check it arrived.</p>
+<div class="table-wrap"><table>
+<tr><th>Letter</th><th>What it means</th><th>Where we use it</th></tr>
+<tr><td><b>A</b>tomicity</td><td>All of it is saved, or none of it.</td><td>One <code>SaveChanges</code> writes the new status, the audit row, any status-check row and the outbox event. A crash halfway leaves none of them, so there's never a status change without its audit or its event (<code>PaymentInstructionsDbContext.SaveChangesAsync</code>). The claim (lock rows, mark them, save) is one transaction too (<code>ExecuteInTransactionAsync</code>).</td></tr>
+<tr><td><b>C</b>onsistency</td><td>The database refuses data that breaks the rules.</td><td>The unique indexes are rules, not just speed: one instruction per event, one live instruction per annuity, a reference that never repeats, one audit row per status version. Foreign keys to the status tables, a check that the outbox payload is valid JSON (<code>CK_OutboxMessage_PayloadIsJson</code>), and the state machine in the domain refuses moves that aren't allowed.</td></tr>
+<tr><td><b>I</b>solation</td><td>Two transactions running at once don't trip over each other.</td><td>SQL Server's default, <code>READ COMMITTED</code>, plus three tools on top: <code>UPDLOCK, READPAST</code> so two workers never claim the same row; the <code>RowVersion</code> so a save fails if someone changed the row since it was read; and the <code>sp_getapplock</code> so only one outbox publisher runs at a time.</td></tr>
+<tr><td><b>D</b>urability</td><td>Once committed, it survives a crash.</td><td>We store the Kafka offset only <b>after</b> the inbox row is committed, so a crash makes Kafka hand the message over again rather than lose it. A row is marked published only <b>after</b> Kafka confirms (<code>acks=all</code>).</td></tr>
+</table></div>
+<p><b>Where ACID stops, and what we use instead:</b></p>
+<ul>
+<li><b>The HTTP call to the Payment Service</b> can't be in our transaction. So: commit "Submitting + lease" <i>first</i>, then call, then commit the outcome. If we crash in between, the lease expires and reconciliation asks what happened.</li>
+<li><b>Database and Kafka</b> can't share one transaction. The <b>outbox</b> fixes that: the event is written in the same transaction as the change, and sent afterwards. It may be sent twice (at-least-once), so consumers ignore an <code>eventId</code> they've seen.</li>
+<li><b>Why not a distributed transaction (two-phase commit)?</b> The Payment Service doesn't offer one, Kafka doesn't take part in one, and it would make every payment wait on the slowest system. Idempotency plus reconciliation gives the same safety without it.</li>
+</ul>
+<p><b>If they push, "is it ACID or BASE?":</b> "ACID inside our database, BASE between services: each service is consistent on its own, and they agree with each other eventually, through the outbox and reconciliation."</p></details>
+
 <details><summary>Why is the job called "instruction submitter" and not "payment creator"?</summary>
 <p>Because it <b>doesn't create a payment</b>. It <b>submits an instruction</b>, and the Payment Service creates the payment. "Payment creator" would blur the service boundary: we own <b>instructions</b>, the Payment Service owns <b>payments</b>. The workers are named after what they do, as doer nouns: activation consumer, instruction creator, <b>instruction submitter</b>, <b>instruction reconciler</b>, outbox publisher, archive job.</p>
 <p><b>Where:</b> <code>Application.BackgroundJobs/InstructionSubmitterWorker.cs</code> and <code>InstructionReconcilerWorker.cs</code>; the names in <code>Domain.Observability/Metrics/WorkerNames.cs</code> (<code>instruction-submitter</code>, <code>instruction-reconciler</code>) are also the <b>audit actor</b> on each history row and the <code>worker</code> label on <code>worker_failures_total</code>. They were renamed from "submission worker" and "reconciliation worker" for consistency. Audit rows written before a rename keep the old actor name, which is why production systems rarely rename actor values.</p></details>
@@ -1105,7 +1399,75 @@ GET /admin/payments
 <div class="note"><b>Why the first build didn't catch these:</b> each one sat at a seam that no single test looked at. The lease rule lived in two settings classes (batch size and lease in one, timeout in another), and comments in both <i>stated</i> the rule instead of checking it; the tests sent one instruction at a time. The 5xx rule was stated in the client's own comment, but a test pinned the opposite. The way out of ManualReview existed as a method with a test, but nothing called it. Building something and reviewing it are different jobs: the builder trusts the comments it wrote. A separate pass that reads each comment as a claim to verify finds these. That's also how to answer "how did you validate the AI's work?".</div>
 <p><b>What it touches when you run it:</b> one new migration (<code>AddStatusChecksAndTraceContext</code>; the migrator applies it on <code>docker compose up</code>), one new <code>.env</code> value (<code>OPERATIONS_CONSOLE_CLIENT_SECRET</code>), and Keycloak must re-import the realm once (<code>docker compose up -d --force-recreate keycloak</code>) to get the new client.</p>
 
-<footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16).</footer>
+<!-- ============================================================ -->
+<h2 id="status-codes">17. HTTP status codes, one by one</h2>
+<p>A status code is the other side's description of its <i>reply</i>, not proof of what it did. So the question we ask of every code is the same: <b>could the payment have been made?</b> If no, it's safe to send again later. If yes, or if we can't tell, we ask before doing anything (<b>Unknown</b>). If the answer is a firm business "no", we stop (<b>Failed</b>).</p>
+<p>There are three places codes matter: the <b>payment POST</b> we send, the <b>status GET</b> the reconciler sends, and the codes <b>our own API and gateway</b> return to callers.</p>
+
+<h3>A. Sending a payment: <code>POST /payments</code> (job 3)</h3>
+<p>Sent once per attempt, never retried in memory, with <code>Idempotency-Key</code> = the instruction reference.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>What it means</th><th>Could it have paid?</th><th>What we do</th><th>Status after</th></tr>
+<tr><td class="ok"><b>200 / 201 / 202</b> with <code>status: Succeeded</code> and a <code>paymentId</code></td><td>The payment was made.</td><td>Yes, it did</td><td>Store the payment id, publish the event.</td><td class="ok"><b>Succeeded</b></td></tr>
+<tr><td class="warn"><b>2xx</b> with <code>Succeeded</code> but <b>no</b> <code>paymentId</code></td><td>"Paid", but we can't tie it to the provider's ledger.</td><td>Probably</td><td>Don't trust it, check it (<code>MISSING_PAYMENT_ID</code>).</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad"><b>2xx</b> with <code>status: Failed</code> or <code>Rejected</code></td><td>The service looked at it and said no.</td><td>No</td><td>Stop; keep its reason code.</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>2xx</b> with a body we can't read</td><td>Something answered, but not in the contract.</td><td>Can't tell</td><td>Check (<code>UNREADABLE_RESPONSE</code>).</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad"><b>400 Bad Request</b> / <b>422 Unprocessable Entity</b></td><td>The request itself is wrong (bad account, invalid amount). Sending the same thing again gets the same answer.</td><td>No</td><td>Stop; keep the reason code (or <code>HTTP_400</code>/<code>HTTP_422</code>).</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>400 / 422</b> with <code>IDEMPOTENCY_KEY_REUSED</code></td><td>The service already has this reference, with a different body.</td><td>Yes, maybe from an earlier attempt</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>401 Unauthorized</b></td><td>Our token was refused (expired, wrong audience).</td><td>No: refused at the door</td><td>Retry later with a fresh token.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>403 Forbidden</b></td><td>Our token is valid but lacks the scope.</td><td>No</td><td>Retry later. If it never clears, 5 attempts lead to ManualReview, which is the right place for a permissions mistake.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>408 Request Timeout</b></td><td>The <i>server</i> gave up waiting for our request to arrive.</td><td>No: it never had the whole request</td><td>Retry later.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>409 Conflict</b></td><td>The service already has, or is processing, this reference.</td><td>Yes, maybe</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>429 Too Many Requests</b></td><td>We were throttled before any work started.</td><td>No</td><td>Retry later (the backoff spreads the load).</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>503 Service Unavailable</b></td><td>"I'm down or full, I didn't take it." Refused before any work starts.</td><td>No</td><td>Retry later.</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td class="warn"><b>500 Internal Server Error</b></td><td>Something threw. It may have thrown <i>after</i> the payment was saved (while logging or building the reply).</td><td><b>Yes, maybe</b></td><td>Check before resending.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>502 Bad Gateway</b></td><td>A proxy in front of the service got a broken answer, for example because the service crashed after saving.</td><td><b>Yes, maybe</b></td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn"><b>504 Gateway Timeout</b></td><td>A proxy stopped waiting; the service behind it may have carried on and paid.</td><td><b>Yes, maybe</b></td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="warn">Any other <b>5xx</b></td><td>A server-side problem we don't specifically know.</td><td>Can't tell</td><td>Check.</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td class="bad">Any other <b>4xx</b> (404, 405, 413…)</td><td>We called it wrongly; repeating won't help.</td><td>No</td><td>Stop with <code>HTTP_&lt;code&gt;</code>.</td><td class="bad"><b>Failed</b></td></tr>
+</table></div>
+<p><b>Not status codes, but handled the same way:</b></p>
+<div class="table-wrap"><table>
+<tr><th>What happened</th><th>Could it have paid?</th><th>Status after</th></tr>
+<tr><td>Our 5 s timeout fired (<code>TIMEOUT</code>): the P-12345 case</td><td>Yes, maybe</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td>Connection dropped <i>after</i> the request went out (<code>CONNECTION_DROPPED</code>)</td><td>Yes, maybe</td><td class="warn"><b>Unknown</b></td></tr>
+<tr><td>Connection refused, DNS or TLS failure: never connected (<code>CONNECTION_REFUSED</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td>Circuit breaker open: we didn't call (<code>CIRCUIT_OPEN</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+<tr><td>No token from Keycloak: we didn't call (<code>TOKEN_UNAVAILABLE</code>)</td><td>No</td><td class="warn"><b>Pending</b> (backoff)</td></tr>
+</table></div>
+<p><b>Limits:</b> "Pending (backoff)" counts as one of <b>5</b> submission attempts; the 5th goes to <b>ManualReview</b>. "Unknown" goes to the reconciler (B below). The code is stored on the audit row as <code>HTTP_503</code>, <code>TIMEOUT</code> and so on, so you can see why in SSMS. <b>Where:</b> <code>PaymentServiceClient.ClassifySubmissionAsync</code> and <code>SendSubmissionAsync</code>; the status changes are in <code>SubmitDueInstructionsHandler</code>.</p>
+
+<h3>B. Checking a payment: <code>GET /payments/{reference}</code> (job 4)</h3>
+<p>A read changes nothing on the other side, so it is safe to repeat. Polly retries it <b>twice</b> in memory (500 ms, then about 1 s, with jitter) on 408, 429, any 5xx or a network error, before the code below is looked at.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>What it means</th><th>What we do</th><th>Status after</th></tr>
+<tr><td class="ok"><b>200</b> with <code>Succeeded</code> and a <code>paymentId</code></td><td>It was paid.</td><td>Store the payment id.</td><td class="ok"><b>Succeeded</b></td></tr>
+<tr><td class="bad"><b>200</b> with <code>Failed</code> or <code>Rejected</code></td><td>It was processed and refused.</td><td>Stop.</td><td class="bad"><b>Failed</b></td></tr>
+<tr><td class="warn"><b>200</b> with <code>Succeeded</code> but no <code>paymentId</code></td><td>Can't be proved.</td><td>Record an inconclusive check; ask again later.</td><td class="warn">stays <b>Unknown</b></td></tr>
+<tr><td class="warn"><b>200</b> with another status (e.g. <code>Processing</code>) or an unreadable body</td><td>Not finished, or not readable.</td><td>Record an inconclusive check; ask again later.</td><td class="warn">stays <b>Unknown</b></td></tr>
+<tr><td class="ok"><b>404 Not Found</b></td><td>The service has never seen this reference, so the POST didn't arrive.</td><td>Safe to send again, <b>with the same reference</b>. Counts toward the 5 submission attempts.</td><td><b>Pending</b> (or ManualReview if the attempts are used up)</td></tr>
+<tr><td class="warn">Any other code: <b>401, 403, 429, 500, 502, 503, 504</b>…</td><td>We couldn't get an answer.</td><td>Record an inconclusive check (a row in <code>vw_PaymentInstructionStatusCheck</code>); ask again after the backoff.</td><td class="warn">stays <b>Unknown</b>; <b>ManualReview</b> after 10 checks</td></tr>
+<tr><td class="warn">Timeout, connection error, circuit open, no token</td><td>We couldn't get an answer.</td><td>Same as above.</td><td class="warn">stays <b>Unknown</b></td></tr>
+</table></div>
+<p>The important difference from A: on the GET, <b>a 404 is the good news</b> that makes a resend safe, and a 5xx is harmless because a read can't pay anyone. <b>Where:</b> <code>PaymentServiceClient.ClassifyStatusAsync</code>; status changes in <code>ReconcileInstructionsHandler</code>.</p>
+
+<h3>C. Codes our own API and gateway return</h3>
+<p>Callers (consuming systems and the operations console) go through the YARP gateway, which checks the token, then the service, which checks it again.</p>
+<div class="table-wrap"><table>
+<tr><th>Code</th><th>When</th><th>Returned by</th></tr>
+<tr><td class="ok"><b>200 OK</b></td><td>A status, history or list read worked; a review decision was applied (the body is the instruction as it is now).</td><td>Service</td></tr>
+<tr><td class="bad"><b>400 Bad Request</b></td><td>A list without <code>annuityId</code>; a review with an unknown decision, no reason, a reason over 250 characters, or MarkSucceeded without a payment id.</td><td>Service</td></tr>
+<tr><td class="bad"><b>401 Unauthorized</b></td><td>No token, an expired token, or one Keycloak didn't sign.</td><td>Gateway first, service again</td></tr>
+<tr><td class="bad"><b>403 Forbidden</b></td><td>A valid token without the scope: <code>payment-instructions.read</code> for reads, <code>payment-instructions.review</code> for the review call. The read-only client gets 403 on review.</td><td>Gateway first, service again</td></tr>
+<tr><td class="bad"><b>404 Not Found</b></td><td>No instruction with that id.</td><td>Service</td></tr>
+<tr><td class="warn"><b>409 Conflict</b></td><td>Review only: the instruction isn't in ManualReview, or it changed while you were deciding (row version). Read it again and decide on what it is now.</td><td>Service</td></tr>
+<tr><td class="warn"><b>429 Too Many Requests</b></td><td>The caller went over its rate limit (counted per client id).</td><td>Gateway</td></tr>
+<tr><td class="bad"><b>500</b></td><td>An unexpected error; returned as a problem response without internal details, and logged with the trace id.</td><td>Service</td></tr>
+<tr><td class="bad"><b>502 / 503 / 504</b></td><td>The gateway couldn't reach the service, or the service didn't answer in time.</td><td>Gateway</td></tr>
+</table></div>
+<p>The service never accepts a payment instruction over HTTP: activations arrive on Kafka, so there is no POST that creates one and no "201 Created" in our own API.</p>
+
+<footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16; every status code is in section 17).</footer>
 </main>
 </body>
 </html>

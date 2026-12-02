@@ -1,5 +1,6 @@
 namespace MockPaymentService.Payments;
 
+/// <summary>Body of <c>GET /payments/{reference}</c>.</summary>
 public sealed record PaymentStatusResponse
 {
     public string? PaymentId { get; init; }
@@ -7,6 +8,7 @@ public sealed record PaymentStatusResponse
     public required PaymentLookupStatus Status { get; init; }
     public string? ReasonCode { get; init; }
 
+    /// <summary>Builds the response from the stored result, turning Rejected into Failed.</summary>
     internal static PaymentStatusResponse From(PaymentResult result) => new()
     {
         PaymentId = result.PaymentId,

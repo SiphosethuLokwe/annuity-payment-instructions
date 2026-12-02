@@ -18,6 +18,106 @@
         "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
         "PaymentService__BaseAddress": "http://localhost:8090/"
       }
+    },
+    "Debug: activation consumer only": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/",
+        "Workers__Only__0": "activation-consumer"
+      }
+    },
+    "Debug: instruction creator only": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/",
+        "Workers__Only__0": "instruction-creator"
+      }
+    },
+    "Debug: instruction submitter only": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/",
+        "Workers__Only__0": "instruction-submitter"
+      }
+    },
+    "Debug: instruction reconciler only": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/",
+        "Workers__Only__0": "instruction-reconciler"
+      }
+    },
+    "Debug: outbox publisher only": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "VAULT_TOKEN": "dev-payment-instruction-service-token",
+        "Vault__Address": "http://localhost:8200",
+        "ConnectionStrings__PaymentInstructions": "VAULT:payment-instruction-service:sql_connection_string_local",
+        "OAuthClient__TokenEndpoint": "http://localhost:8180/realms/annuities/protocol/openid-connect/token",
+        "OAuthClient__ClientSecret": "VAULT:payment-instruction-service:client_secret",
+        "Kafka__BootstrapServers": "localhost:29092",
+        "Kafka__SecurityProtocol": "SaslPlaintext",
+        "Kafka__SaslUsername": "payment-instruction-service",
+        "Kafka__SaslPassword": "VAULT:payment-instruction-service:kafka_password",
+        "Auth__MetadataAddress": "http://localhost:8180/realms/annuities/.well-known/openid-configuration",
+        "PaymentService__BaseAddress": "http://localhost:8090/",
+        "Workers__Only__0": "outbox-publisher"
+      }
     }
   }
 }

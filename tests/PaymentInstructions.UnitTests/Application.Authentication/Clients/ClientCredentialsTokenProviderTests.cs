@@ -9,11 +9,30 @@ using PaymentInstructions.UnitTests.Support;
 
 namespace PaymentInstructions.UnitTests.Application.Authentication.Clients;
 
+/// <summary>
+/// Unit tests for <c>ClientCredentialsTokenProvider</c>, which gets our service's token from Keycloak (OAuth2 client
+/// credentials) before calling the Payment Service.
+/// </summary>
+/// <remarks>
+/// Proves the token is cached and reused, refreshed 30 s before it expires (300 s token, refreshed at 275 s), and
+/// that a refused or unreachable Keycloak becomes a <c>TokenAcquisitionException</c>, which the Payment Service
+/// client turns into "nothing was sent, retry later". A fake clock moves time forward instantly.
+/// </remarks>
 public sealed class ClientCredentialsTokenProviderTests
 {
+    /// <summary>
+    /// Fake clock starting at 30 Nov 2026 08:00 UTC, so tests can jump to "just before expiry" without waiting.
+    /// </summary>
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 30, 8, 0, 0, TimeSpan.Zero));
+    /// <summary>
+    /// Counts how many HTTP clients the provider asks for.
+    /// </summary>
     private readonly Mock<IHttpClientFactory> _clients = new();
 
+    /// <summary>
+    /// A new HTTP client is taken from the factory for each token request (not held forever), so connection handlers
+    /// can be rotated and a Keycloak that moved to a new address is picked up.
+    /// </summary>
     [Fact]
     public async Task GetTokenAsync_EveryRefresh_UsesAFreshClientFromTheFactory()
     {
@@ -59,6 +78,10 @@ public sealed class ClientCredentialsTokenProviderTests
         Assert.Single(handler.Requests);
     }
 
+    /// <summary>
+    /// At 275 s into a 300 s token, a new one is fetched, so a call never goes out with a token that expires
+    /// mid-flight.
+    /// </summary>
     [Fact]
     public async Task GetTokenAsync_InsideTheRefreshWindow_FetchesANewTokenEarly()
     {
@@ -90,6 +113,9 @@ public sealed class ClientCredentialsTokenProviderTests
         await Assert.ThrowsAsync<TokenAcquisitionException>(() => Provider(handler).GetTokenAsync(CancellationToken.None));
     }
 
+    /// <summary>
+    /// Builds the provider with the stub HTTP handler standing in for Keycloak.
+    /// </summary>
     private ClientCredentialsTokenProvider Provider(StubHttpHandler handler)
     {
         _clients.Setup(f => f.CreateClient(ClientCredentialsTokenProvider.HttpClientName)).Returns(() => new HttpClient(handler, disposeHandler: false));

@@ -4,6 +4,14 @@ using Gateway.Tests.Support;
 
 namespace Gateway.Tests.RateLimiting;
 
+/// <summary>
+/// End-to-end tests of the gateway's per-client rate limit, through the real pipeline (token check, YARP proxy) to a
+/// stub backend.
+/// </summary>
+/// <remarks>
+/// The permit limit is set to 3 so a test can hit it quickly. A client over its limit gets 429 with a
+/// <c>Retry-After</c> header; other clients and the health probe are not affected.
+/// </remarks>
 public sealed class RateLimitingSetupTests : IClassFixture<StubBackend>, IDisposable
 {
     private const int PermitLimit = 3;
@@ -36,6 +44,10 @@ public sealed class RateLimitingSetupTests : IClassFixture<StubBackend>, IDispos
         Assert.NotNull(limited.Headers.RetryAfter);
     }
 
+    /// <summary>
+    /// Proves the limit is per client, not global: one noisy client being throttled must not lock out a well-behaved
+    /// one.
+    /// </summary>
     [Fact]
     public async Task Proxy_OneClientLimited_OtherClientStillAllowed()
     {
@@ -50,6 +62,10 @@ public sealed class RateLimitingSetupTests : IClassFixture<StubBackend>, IDispos
         Assert.Equal(HttpStatusCode.OK, other.StatusCode);
     }
 
+    /// <summary>
+    /// Proves the liveness probe is never rate limited, so Docker or Kubernetes don't restart a healthy gateway just
+    /// because it is busy.
+    /// </summary>
     [Fact]
     public async Task HealthLive_ManyRequests_NeverRateLimited()
     {
@@ -60,6 +76,9 @@ public sealed class RateLimitingSetupTests : IClassFixture<StubBackend>, IDispos
         }
     }
 
+    /// <summary>
+    /// Sends a status GET through the gateway with the given bearer token.
+    /// </summary>
     private Task<HttpResponseMessage> SendAsync(string token)
     {
         HttpRequestMessage request = new(HttpMethod.Get, StatusPath);

@@ -9,11 +9,20 @@ using PaymentInstructions.Domain.Entities;
 namespace PaymentInstructions.Application.Validators.V1;
 
 /// <summary>Shape and format only. Eligibility and duplicates are checked by the handler. Messages never echo the value.</summary>
+/// <remarks>
+/// Used by <c>CreateInstructionFromInboxHandler</c>. Failures become an InvalidPayload rejection with these messages
+/// as the detail. The messages never include the bad value, so client data doesn't end up in logs or events.
+/// The schema version is checked by the handler before this runs.
+/// </remarks>
 public sealed class AnnuityActivatedV1Validator : AbstractValidator<AnnuityActivatedV1>
 {
     private const int AmountPrecision = 18;
     private const int AmountScale = 2;
 
+    /// <summary>
+    /// Sets up the rules. <c>CascadeMode.Stop</c> means each field reports only its first problem (for example
+    /// "required", not also "wrong format").
+    /// </summary>
     public AnnuityActivatedV1Validator(IOptions<ActivationValidationOptions> options)
     {
         decimal maxAmount = options.Value.MaxPaymentAmount;

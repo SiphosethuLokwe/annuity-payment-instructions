@@ -2,6 +2,10 @@ using PaymentInstructions.Domain.Observability.Metrics;
 
 namespace PaymentInstructions.UnitTests.Fakes;
 
+/// <summary>
+/// Records metrics in a dictionary instead of Prometheus, so tests can assert "one lease_lost was counted". Keys look
+/// like <c>submission:lease_lost</c>.
+/// </summary>
 internal sealed class FakeMetrics : IPaymentInstructionMetrics
 {
     public Dictionary<string, int> Counts { get; } = [];
@@ -10,6 +14,9 @@ internal sealed class FakeMetrics : IPaymentInstructionMetrics
 
     public DateTime? ArchiveLastSuccess { get; private set; }
 
+    /// <summary>
+    /// How many times the given metric key was recorded (0 if never).
+    /// </summary>
     public int Count(string key) => Counts.GetValueOrDefault(key);
 
     public void RecordInboxReceived(string outcome) => Increment($"inbox_received:{outcome}");
@@ -46,5 +53,8 @@ internal sealed class FakeMetrics : IPaymentInstructionMetrics
 
     public void RecordConsumerError() => Increment("consumer_error");
 
+    /// <summary>
+    /// Adds 1 to the given key.
+    /// </summary>
     private void Increment(string key) => Counts[key] = Count(key) + 1;
 }
