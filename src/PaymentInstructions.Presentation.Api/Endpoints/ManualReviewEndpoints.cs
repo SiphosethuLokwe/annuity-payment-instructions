@@ -110,7 +110,7 @@ internal static class ManualReviewEndpoints
     /// there's no client id), cut to the column length.
     /// </summary>
     /// <remarks>Taken from the token, never from the request body, so a caller can't record a decision in someone else's name.</remarks>
-    private static string Actor(ClaimsPrincipal user)
+    internal static string Actor(ClaimsPrincipal user)
     {
         string caller = user.FindFirst(ClientIdClaim)?.Value ?? user.FindFirst(SubjectClaim)?.Value ?? UnknownCaller;
         string actor = ActorPrefix + caller;

@@ -221,7 +221,7 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 - **No CI pipeline.** The tests run locally; the integration suite takes about 9 minutes.
 - **Polling.** Each worker queries the database every second whether or not there's work. The filtered indexes keep this cheap, but it's load that grows with replicas.
 - **Eligibility is checked only when the instruction is created,** not again before each submission. An annuity suspended between creation and submission would still be submitted.
-- **No amend or cancel flow** (assumption A3). Changing bank details means cancelling and creating a new instruction, and that isn't built.
+- **No amendments, and no cancel after success** (assumption A3). A correction is cancel (`POST /{id}/cancel`, Pending or ManualReview only) and then a new activation. A Succeeded instruction can't be cancelled: that needs a cancel call on the Payment Service, with its own unknown-outcome handling.
 - **`paymentDay` is limited to 1–28** instead of a proper business-day rule.
 - **The status gauge** counts rows on a timer. That's fine now; at volume it should come from a summary table or the events.
 - **Local Kafka shortcuts:** `SASL_PLAINTEXT`, and an anonymous super user on the controller listener, which isn't published.
@@ -241,7 +241,7 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 |---|---|
 | A1 | The Payment Service accepts an idempotency key and offers a status lookup by our reference. The mock implements both. |
 | A2 | An instruction is a **standing instruction** for an annuity. Executing each month's payment is the Payment Service's job. |
-| A3 | At most one active instruction per annuity; changes mean cancel-and-create. |
+| A3 | At most one active instruction per annuity; changes mean cancel (Pending or ManualReview) and create. |
 | A4 | `paymentDay` is 1–28 so it exists in every month. |
 | A5 | Eligibility belongs to the annuity domain; it's stubbed here. |
 | A6 | `bankAccountId` is a reference; we never see account numbers. |

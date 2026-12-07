@@ -463,7 +463,7 @@ stateDiagram-v2
 
 - **`Submitting` uses a lease** (`LeaseExpiresAtUtc`), renewed and saved just before each call so a slow batch can't let a later instruction's lease expire while it waits its turn. If the process crashes mid-call, the lease runs out and the instruction reconciler treats the row as `Unknown`. It never blindly resends it.
 - **Every transition** writes an audit row and an outbox event in the same transaction as the status change, and increments `StatusVersion`.
-- `Succeeded`, `Failed` and `Cancelled` are final. `ManualReview` waits for a person, who resolves it with `POST /api/v1/payment-instructions/{id}/review` (scope `payment-instructions.review`, held only by the `operations-console` client).
+- `Succeeded`, `Failed` and `Cancelled` are final. `ManualReview` waits for a person, who resolves it with `POST /api/v1/payment-instructions/{id}/review` (scope `payment-instructions.review`, held only by the `operations-console` client). The same client can cancel a `Pending` or `ManualReview` instruction with `POST .../{id}/cancel` so it can be corrected.
 
 The inbox has its own, smaller lifecycle: `Received` → `Processed` (instruction created) or `Failed` (eligibility couldn't be reached after the attempt limit; alert). A rejected message (invalid, not eligible, already active, malformed) has no inbox status: it moves to `RejectedInboxMessage` in the same save as its rejection event.
 
@@ -846,7 +846,7 @@ flowchart TB
 |---|---|
 | A1 | The Payment Service accepts an idempotency key and offers a status lookup by our reference. (Common in payment APIs; the mock implements both.) |
 | A2 | One instruction is a **standing instruction** for an annuity (monthly, etc.). Executing each month's payment is the Payment Service's job. |
-| A3 | At most one active instruction per annuity. Changing bank details or the amount means cancelling and creating a new one (not built). |
+| A3 | At most one active instruction per annuity. Values can't be amended: a correction is `POST /api/v1/payment-instructions/{id}/cancel` (Pending or ManualReview only), then the corrected activation creates a new instruction with a new reference. Cancelling a Succeeded instruction would need a cancel call on the Payment Service and is not built. |
 | A4 | `paymentDay` is limited to 1–28 so it exists in every month. A real rule might use the last business day instead. |
 | A5 | Eligibility comes from the annuity domain; it's stubbed with a few fixed annuities (active, suspended, unknown). |
 | A6 | `bankAccountId` is a reference to bank details held elsewhere; we never see account numbers. |

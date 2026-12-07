@@ -382,6 +382,63 @@ public sealed class PaymentInstructionTests
         Assert.True(instruction.IsFinal);
     }
 
+    /// <summary>
+    /// A correction: a Pending instruction has not reached the Payment Service, so it can be cancelled, which frees
+    /// the annuity for a new instruction with the corrected values.
+    /// </summary>
+    [Fact]
+    public void Cancel_Pending_IsCancelledAndFinal()
+    {
+        PaymentInstruction instruction = NewInstruction();
+
+        instruction.Cancel("Amount corrected by the annuity team", Now, "operator:ops-console");
+
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.True(instruction.IsFinal);
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.RecordedTransitions[^1].To);
+    }
+
+    [Fact]
+    public void Cancel_InManualReview_IsCancelled()
+    {
+        PaymentInstruction instruction = InManualReview();
+
+        instruction.Cancel("Amount corrected by the annuity team", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+    }
+
+    /// <summary>
+    /// Submitting and Unknown may already have been paid, and Succeeded has been: cancelling here would hide a
+    /// payment that happened. Final statuses can't move at all.
+    /// </summary>
+    [Fact]
+    public void Cancel_SentOrFinished_IsRefused()
+    {
+        PaymentInstruction succeeded = Unknown();
+        succeeded.MarkSucceeded("PAY-1", Now, Actor);
+        PaymentInstruction cancelled = NewInstruction();
+        cancelled.Cancel("reason", Now, Actor);
+
+        foreach (PaymentInstruction instruction in new[] { Submitting(), Unknown(), succeeded, cancelled })
+        {
+            PaymentInstructionStatus before = instruction.Status;
+            Assert.Throws<InvalidStatusTransitionException>(() => instruction.Cancel("reason", Now, Actor));
+            Assert.Equal(before, instruction.Status);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Cancel_WithoutAReason_IsRefused(string reason)
+    {
+        PaymentInstruction instruction = NewInstruction();
+
+        Assert.ThrowsAny<ArgumentException>(() => instruction.Cancel(reason, Now, Actor));
+        Assert.Equal(PaymentInstructionStatus.Pending, instruction.Status);
+    }
+
     [Fact]
     public void ReviewDecisions_NotInManualReview_AreRefused()
     {

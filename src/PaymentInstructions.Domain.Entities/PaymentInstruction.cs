@@ -403,6 +403,24 @@ public sealed class PaymentInstruction
     }
 
     /// <summary>
+    /// Pending or ManualReview to <b>Cancelled</b>: an operator withdraws the instruction, usually to correct it
+    /// (amounts and bank details can't be amended). Frees the annuity, so the corrected activation creates a new
+    /// instruction with a new reference. Final status.
+    /// </summary>
+    /// <remarks>
+    /// Called by the cancel API (<c>CancelInstructionHandler</c>). Submitting and Unknown are refused because the
+    /// Payment Service may already have paid; Succeeded has paid. A submit job that claims the row first makes this
+    /// save fail on <c>RowVersion</c>, so a cancel never races a send.
+    /// </remarks>
+    public void Cancel(string reason, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.Pending, PaymentInstructionStatus.ManualReview);
+
+        MoveTo(PaymentInstructionStatus.Cancelled, $"Cancelled by operator. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>
     /// Empties <see cref="RecordedTransitions"/> after they have been saved.
     /// </summary>
     /// <remarks>
