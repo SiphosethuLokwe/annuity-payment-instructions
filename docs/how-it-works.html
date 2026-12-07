@@ -89,6 +89,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#payloads">What every message looks like</a></li>
   <li><a href="#review-changes">What the review changed, and why</a></li>
   <li><a href="#status-codes">HTTP status codes, one by one</a></li>
+  <li><a href="#corrections">Corrections: changing an instruction after it was created</a></li>
 </ol>
 </nav>
 
@@ -313,6 +314,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 <tr><td>&ndash;</td><td>Payment Service slow for a whole batch of 20</td><td>Each call waits up to 5 s, so the 7th would wait 30 s. Each lease is renewed just before its own call, so none runs out while it waits its turn, and reconciliation never grabs one that is about to be sent.</td><td class="ok">Each sent once, by one worker</td></tr>
 <tr><td>&ndash;</td><td>A proxy answers 504 (or the service 500) after the payment went through</td><td>Treated like a timeout: Unknown &rarr; reconciliation asks &rarr; "paid".</td><td class="ok">Succeeded, paid once</td></tr>
 <tr><td>&ndash;</td><td>An operator resolves a ManualReview</td><td><code>scripts/review.sh</code> &rarr; Resend, MarkSucceeded or Cancel, with a reason, audited with the operator as actor.</td><td>Pending, Succeeded or Cancelled</td></tr>
+<tr><td>&ndash;</td><td>The amount was wrong (a correction)</td><td><code>scripts/cancel.sh</code> while it is Pending, then a corrected activation with a new eventId. See section 18.</td><td>Cancelled, plus a new instruction</td></tr>
 </table></div>
 
 <!-- ============================================================ -->
@@ -1466,6 +1468,67 @@ GET /admin/payments
 <tr><td class="bad"><b>502 / 503 / 504</b></td><td>The gateway couldn't reach the service, or the service didn't answer in time.</td><td>Gateway</td></tr>
 </table></div>
 <p>The service never accepts a payment instruction over HTTP: activations arrive on Kafka, so there is no POST that creates one and no "201 Created" in our own API.</p>
+
+<!-- ============================================================ -->
+<h2 id="corrections">18. Corrections: changing an instruction after it was created</h2>
+<p>An example: the annuity team activated ANN-100245 for R18,500, and then found it should be R19,000. How does the service correct it?</p>
+
+<div class="note"><b>The rule:</b> an instruction is never edited. A correction is <b>cancel, then create</b>: the old instruction ends as Cancelled, and a new activation creates a new instruction with a new reference. Both stay in the history.</div>
+
+<h3>Why not just change the amount?</h3>
+<ul>
+<li><b>The reference is tied to the amount.</b> <code>P-12345</code> is the idempotency key, and the Payment Service remembers the body it first received with that key. If we sent P-12345 again with a different amount, the Payment Service would answer "key reused with a different body" (422). Even if it didn't, it would no longer be clear which amount was paid.</li>
+<li><b>The audit trail must show what was sent.</b> If the amount were overwritten, the history would no longer match the request the Payment Service received. A cancelled instruction plus a new one shows both, with who made the change and why.</li>
+<li><b>The trouble cases are the ones where it may already have been sent.</b> An edit would have to answer "what if it's being paid right now?", and cancel-then-create answers that by refusing.</li>
+</ul>
+
+<h3>What happens if the annuity team just sends a second activation?</h3>
+<p>Without a cancel, a second <code>annuities.activated.v1</code> for the same annuity (a new <code>eventId</code>, R19,000) does <b>not</b> create a second instruction. The database allows only one live instruction per annuity (<code>UX_PaymentInstruction_ActivePerAnnuity</code>; Failed and Cancelled don't count). But which message wins is not guaranteed:</p>
+<div class="table-wrap"><table>
+<tr><th>When</th><th>What happens</th><th>Result</th></tr>
+<tr><td>Normally</td><td>The creator takes inbox rows in order (<code>ORDER BY NextAttemptAtUtc, Id</code>), so the original R18,500 is created first. The correction finds a live instruction.</td><td class="bad">Correction rejected: ActiveInstructionExists. The wrong amount stays.</td></tr>
+<tr><td>The original is waiting on an eligibility retry</td><td>The correction has an earlier <code>NextAttemptAtUtc</code>, so it's created first. When the original is retried, it finds a live instruction.</td><td class="warn">Correction wins, but only by timing.</td></tr>
+<tr><td>Two creators at the same moment</td><td>Both pass the "already live?" check; the unique index refuses the second save.</td><td>One instruction; the other message is rejected.</td></tr>
+</table></div>
+<p>So the service never pays twice, but a second activation can't be relied on as a correction. The service can't tell a correction from a duplicate, which is why a correction is an explicit step.</p>
+
+<h3>How a correction works</h3>
+<div class="flow">
+  <div class="step"><b>1. Cancel</b><code>scripts/cancel.sh P-12345 "Amount corrected by the annuity team"</code></div><span class="arrow">&rarr;</span>
+  <div class="step"><b>2. Cancelled</b>audit row (operator + reason), status event; the annuity is free</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>3. Corrected activation</b>new <code>eventId</code>, R19,000</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>4. New instruction</b><code>P-12346</code>, Pending, then sent as usual</div>
+</div>
+<p>The cancel is <code>POST /api/v1/payment-instructions/{id}/cancel</code> with <code>{ "reason": "..." }</code>. It goes through the gateway with the same scope as the review call (<code>payment-instructions.review</code>, held only by the <code>operations-console</code> client). The gateway checks that scope, and the service checks it again. Consumers of the status topic see P-12345 go to Cancelled, then P-12346 appear as Pending.</p>
+
+<h3>What can be cancelled, and why</h3>
+<div class="table-wrap"><table>
+<tr><th>Status</th><th>Can it be cancelled?</th><th>Why</th></tr>
+<tr><td>Pending</td><td class="ok">Yes</td><td>Not sent, or sent and the Payment Service told us it was not processed (503, 429, 408, 401/403) or never received (404 on the status check). Nothing was paid.</td></tr>
+<tr><td>ManualReview</td><td class="ok">Yes</td><td>A person is deciding anyway. (The review call's <code>Cancel</code> does the same thing for this status.)</td></tr>
+<tr><td>Submitting</td><td class="bad">No, 409</td><td>The call may be in flight. Wait until it settles.</td></tr>
+<tr><td>Unknown</td><td class="bad">No, 409</td><td>It may have been paid; this is the P-12345 case. Cancelling would hide a payment. Wait for reconciliation.</td></tr>
+<tr><td>Succeeded</td><td class="bad">No, 409</td><td>It was paid. Undoing it needs a cancel call on the Payment Service. That isn't built, see below.</td></tr>
+<tr><td>Failed, Cancelled</td><td class="bad">No, 409</td><td>Final. They don't hold the annuity, so a corrected activation can create a new instruction straight away.</td></tr>
+</table></div>
+
+<h3>Cancelling at the moment the submitter picks it up</h3>
+<p>The operator loads P-12345 while it's Pending. A second later the submitter claims it and commits Submitting, then the operator's cancel is saved. The row version has changed, so the save fails, and the operator gets <b>409 "changed meanwhile"</b>. The send goes ahead, and the operator reads it again and waits for it to settle. A cancel can never overwrite a send that has started. If the cancel commits first, the submitter's claim query only takes Pending rows, so it never sends it.</p>
+
+<h3>What isn't built: correcting after Succeeded</h3>
+<p>Once P-12345 is Succeeded, the Payment Service holds it. A correction then needs:</p>
+<ol>
+<li>A cancel call on the Payment Service (for example <code>POST /payments/P-12345/cancel</code>). This is an assumption about the provider, like A1.</li>
+<li>A <code>CancelRequested</code> status. That call can time out too, so it needs the same treatment as P-12345: unknown means ask, never guess.</li>
+<li>Reconciliation of the cancel, and only then the new instruction.</li>
+</ol>
+<p>That is a second state machine, so it was left out of the prototype (assumption A3). It's the natural next step if corrections after setup are common.</p>
+
+<h3>Questions you may be asked</h3>
+<details><summary>Why not an <code>annuities.amended.v1</code> event instead of an operator call?</summary><p>That's the better long-term shape: the annuity system knows when a value changed, so it should say so, and the service would do cancel-then-create in one transaction. I built the operator call first because it reuses the review security and audit, and it covers the urgent case: a person spotting a wrong amount before it's sent.</p></details>
+<details><summary>Why a new reference instead of reusing P-12345?</summary><p>The reference is the idempotency key, and the Payment Service binds it to the first body it saw. A new amount needs a new key, or the Payment Service rejects it, or worse, treats it as already done.</p></details>
+<details><summary>Could cancel and create happen in one call?</summary><p>Yes, as a later step. Today the new values come from the activation, which belongs to the annuity domain, so the operator cancels and the annuity system re-sends. A combined "replace" would need us to accept new payment values over HTTP, which the design deliberately avoids (one way in: the Kafka event).</p></details>
+<details><summary>Where is it in the code?</summary><p><code>PaymentInstruction.Cancel</code> (the rule: Pending or ManualReview only), <code>CancelInstructionHandler</code> (load, cancel, save; 409 on a row-version conflict), <code>Presentation.Api/Endpoints/CancelInstructionEndpoints.cs</code>, the gateway route <code>payment-instructions-cancel</code> in <code>src/Gateway/appsettings.json</code>, and <code>scripts/cancel.sh</code>. The metric is <code>cancellations_total{outcome}</code>.</p></details>
 
 <footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16; every status code is in section 17).</footer>
 </main>
