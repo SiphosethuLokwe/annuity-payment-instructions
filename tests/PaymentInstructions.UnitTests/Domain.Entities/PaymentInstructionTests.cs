@@ -409,18 +409,104 @@ public sealed class PaymentInstructionTests
     }
 
     /// <summary>
-    /// Submitting and Unknown may already have been paid, and Succeeded has been: cancelling here would hide a
-    /// payment that happened. Final statuses can't move at all.
+    /// A Succeeded instruction is live at the Payment Service, so it can't simply be marked Cancelled: it waits in
+    /// CancelRequested, still holding the annuity, until the Payment Service confirms. Reconciliation is due now.
     /// </summary>
     [Fact]
-    public void Cancel_SentOrFinished_IsRefused()
+    public void Cancel_Succeeded_AsksThePaymentServiceFirst()
     {
-        PaymentInstruction succeeded = Unknown();
-        succeeded.MarkSucceeded("PAY-1", Now, Actor);
+        PaymentInstruction instruction = Succeeded();
+
+        instruction.Cancel("Amount corrected by the annuity team", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+        Assert.False(instruction.IsFinal);
+        Assert.Equal(Now, instruction.NextAttemptAtUtc);
+        Assert.Equal(0, instruction.ReconciliationAttempts);
+        Assert.Equal("PAY-889", instruction.ExternalPaymentId);
+    }
+
+    [Fact]
+    public void MarkCancelledByPaymentService_CancelRequested_IsCancelledAndFinal()
+    {
+        PaymentInstruction instruction = CancelRequested();
+
+        instruction.MarkCancelledByPaymentService(Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.True(instruction.IsFinal);
+    }
+
+    /// <summary>
+    /// The Payment Service refused (for example the payment run has started): the instruction is still live there,
+    /// so it goes back to Succeeded, with the refusal recorded.
+    /// </summary>
+    [Fact]
+    public void MarkCancelRefusedByPaymentService_CancelRequested_GoesBackToSucceeded()
+    {
+        PaymentInstruction instruction = CancelRequested();
+
+        instruction.MarkCancelRefusedByPaymentService("CANCEL_NOT_ALLOWED", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.Succeeded, instruction.Status);
+        Assert.Equal("CANCEL_NOT_ALLOWED", instruction.LastErrorCode);
+        Assert.Contains("CANCEL_NOT_ALLOWED", instruction.RecordedTransitions[^1].Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// No clear answer to the cancel (timeout, 503): it stays CancelRequested, the attempt is recorded as a status
+    /// check, and it's tried again later. A cancel is idempotent, so trying again is safe.
+    /// </summary>
+    [Fact]
+    public void MarkCancelInconclusive_BelowTheLimit_StaysAndSchedulesTheNextTry()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        DateTime next = Now.AddSeconds(20);
+
+        instruction.MarkCancelInconclusive("HTTP_503", Now, next, MaxReconciliationAttempts, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+        Assert.Equal(1, instruction.ReconciliationAttempts);
+        Assert.Equal(next, instruction.NextAttemptAtUtc);
+        Assert.Equal("HTTP_503", Assert.Single(instruction.RecordedChecks).OutcomeCode);
+    }
+
+    [Fact]
+    public void MarkCancelInconclusive_AtTheLimit_GoesToManualReview()
+    {
+        PaymentInstruction instruction = CancelRequested();
+
+        for (int i = 0; i < MaxReconciliationAttempts; i++)
+        {
+            instruction.MarkCancelInconclusive("TIMEOUT", Now, Now, MaxReconciliationAttempts, Actor);
+        }
+
+        Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
+    }
+
+    [Fact]
+    public void CancelOutcomes_NotCancelRequested_AreRefused()
+    {
+        PaymentInstruction instruction = Succeeded();
+
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelledByPaymentService(Now, Actor));
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelRefusedByPaymentService("X", Now, Actor));
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelInconclusive("X", Now, Now, MaxReconciliationAttempts, Actor));
+    }
+
+    /// <summary>
+    /// Submitting and Unknown may already have been paid but we don't know yet: wait until they settle. A cancel
+    /// already in progress, and final statuses, can't be cancelled again.
+    /// </summary>
+    [Fact]
+    public void Cancel_InFlightOrFinished_IsRefused()
+    {
         PaymentInstruction cancelled = NewInstruction();
         cancelled.Cancel("reason", Now, Actor);
+        PaymentInstruction failed = Unknown();
+        failed.MarkFailed("ACCOUNT_CLOSED", Now, Actor);
 
-        foreach (PaymentInstruction instruction in new[] { Submitting(), Unknown(), succeeded, cancelled })
+        foreach (PaymentInstruction instruction in new[] { Submitting(), Unknown(), CancelRequested(), cancelled, failed })
         {
             PaymentInstructionStatus before = instruction.Status;
             Assert.Throws<InvalidStatusTransitionException>(() => instruction.Cancel("reason", Now, Actor));
@@ -564,6 +650,26 @@ public sealed class PaymentInstructionTests
     {
         PaymentInstruction instruction = Submitting();
         instruction.MarkOutcomeUnknown("TIMEOUT", Now, Now, Actor);
+        return instruction;
+    }
+
+    /// <summary>
+    /// An instruction the Payment Service accepted, with payment id PAY-889.
+    /// </summary>
+    private static PaymentInstruction Succeeded()
+    {
+        PaymentInstruction instruction = Unknown();
+        instruction.MarkSucceeded("PAY-889", Now, Actor);
+        return instruction;
+    }
+
+    /// <summary>
+    /// A Succeeded instruction an operator asked to cancel, waiting for the Payment Service to confirm.
+    /// </summary>
+    private static PaymentInstruction CancelRequested()
+    {
+        PaymentInstruction instruction = Succeeded();
+        instruction.Cancel("Amount corrected", Now, Actor);
         return instruction;
     }
 

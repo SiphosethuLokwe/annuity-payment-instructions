@@ -283,6 +283,74 @@ public sealed class PaymentServiceClientTests
         Assert.Equal(StatusLookupKind.Inconclusive, lookup.Kind);
     }
 
+    [Fact]
+    public async Task CancelAsync_Confirmed_IsCancelledAndPostsToTheCancelRoute()
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.OK, """{"reference":"P-12345","status":"Cancelled","paymentId":"PAY-1"}""");
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.Cancelled, outcome.Kind);
+        Assert.Equal(HttpMethod.Post, handler.Requests[0].Method);
+        Assert.Equal("/payments/P-12345/cancel", handler.Requests[0].RequestUri!.AbsolutePath);
+    }
+
+    /// <summary>
+    /// The Payment Service answered and said no (too late, or nothing live to cancel): a clear refusal, with its reason.
+    /// </summary>
+    [Theory]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    [InlineData(HttpStatusCode.Conflict)]
+    public async Task CancelAsync_Refused_ReturnsTheReason(HttpStatusCode status)
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(status, """{"reference":"P-12345","status":"Succeeded","reasonCode":"CANCEL_NOT_ALLOWED"}""");
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.Refused, outcome.Kind);
+        Assert.Equal("CANCEL_NOT_ALLOWED", outcome.Code);
+    }
+
+    [Fact]
+    public async Task CancelAsync_NotFound_MeansThePaymentServiceHasNoSuchPayment()
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.NotFound);
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.NotFound, outcome.Kind);
+    }
+
+    /// <summary>
+    /// No clear answer: try again later. Safe, because cancelling twice leaves it cancelled. A 200 that doesn't say
+    /// Cancelled isn't proof either.
+    /// </summary>
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{}")]
+    [InlineData(HttpStatusCode.GatewayTimeout, "{}")]
+    [InlineData(HttpStatusCode.Unauthorized, "{}")]
+    [InlineData(HttpStatusCode.OK, """{"reference":"P-12345","status":"Succeeded"}""")]
+    [InlineData(HttpStatusCode.OK, "not json")]
+    public async Task CancelAsync_NoClearAnswer_IsInconclusive(HttpStatusCode status, string body)
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(status, body);
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.Inconclusive, outcome.Kind);
+    }
+
+    [Fact]
+    public async Task CancelAsync_Timeout_IsInconclusive()
+    {
+        StubHttpHandler handler = new StubHttpHandler().Throw(new TaskCanceledException("timed out"));
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.Inconclusive, outcome.Kind);
+        Assert.Equal("TIMEOUT", outcome.Code);
+    }
+
     /// <summary>
     /// The client on its own, talking to the stub handler, with no retry or timeout pipeline.
     /// </summary>

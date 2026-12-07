@@ -1,4 +1,5 @@
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 
 namespace PaymentInstructions.Domain.Repository;
 
@@ -16,14 +17,15 @@ public interface IPaymentInstructionRepository
     Task<PaymentInstruction?> GetAsync(Guid id, CancellationToken cancellationToken);
 
     /// <summary>
-    /// True if the annuity already has a live instruction (any status except Failed or Cancelled). Checked by
-    /// <c>CreateInstructionFromInboxHandler</c> to reject a second activation with a clear reason.
+    /// The status of the annuity's live instruction (any status except Failed or Cancelled), or null if it has none.
+    /// Checked by <c>CreateInstructionFromInboxHandler</c>: a second activation is rejected with a clear reason, or
+    /// waits if the live one is being cancelled (CancelRequested), because that is a correction in progress.
     /// </summary>
     /// <remarks>
     /// The unique index <c>UX_PaymentInstruction_ActivePerAnnuity</c> enforces the same rule in the database, in case
     /// two creators pass this check at the same moment.
     /// </remarks>
-    Task<bool> HasActiveInstructionAsync(string annuityId, CancellationToken cancellationToken);
+    Task<PaymentInstructionStatus?> GetActiveInstructionStatusAsync(string annuityId, CancellationToken cancellationToken);
 
     /// <summary>Locks due Pending rows (UPDLOCK, READPAST). Must be called inside a unit-of-work transaction.</summary>
     /// <remarks>

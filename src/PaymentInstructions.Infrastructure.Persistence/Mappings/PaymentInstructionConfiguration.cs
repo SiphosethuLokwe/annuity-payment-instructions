@@ -87,10 +87,10 @@ internal sealed class PaymentInstructionConfiguration : IEntityTypeConfiguration
             .HasFilter("[StatusId] <> 5 AND [StatusId] <> 7")
             .HasDatabaseName("UX_PaymentInstruction_ActivePerAnnuity");
 
-        // Workers only ever search unfinished rows (Pending 1, Submitting 2, Unknown 3). LeaseExpiresAtUtc is included
+        // Workers only ever search unfinished rows (Pending 1, Submitting 2, Unknown 3, CancelRequested 8). LeaseExpiresAtUtc is included
         // so reconciliation can spot expired leases without reading the table itself.
         builder.HasIndex(p => new { p.Status, p.NextAttemptAtUtc })
-            .HasFilter("[StatusId] IN (1, 2, 3)")
+            .HasFilter("[StatusId] IN (1, 2, 3, 8)")
             .IncludeProperties(p => p.LeaseExpiresAtUtc)
             .HasDatabaseName("IX_PaymentInstruction_Due");
     }

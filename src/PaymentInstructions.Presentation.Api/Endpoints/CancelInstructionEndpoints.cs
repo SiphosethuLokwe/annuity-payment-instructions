@@ -32,11 +32,12 @@ internal static class CancelInstructionEndpoints
     /// Validates the reason, passes the request to <c>CancelInstructionHandler</c>, and maps its result to HTTP.
     /// </summary>
     /// <remarks>
-    /// 200 with the cancelled instruction; 400 without a reason; 404 if the id doesn't exist; 409 if it isn't Pending
-    /// or ManualReview (it may have reached the Payment Service, or it's final), or if it changed while the cancel was
-    /// being saved.
+    /// 200 with the cancelled instruction (Pending or ManualReview); 202 with it in CancelRequested (it was Succeeded,
+    /// so the Payment Service must cancel it first: follow the status); 400 without a reason; 404 if the id doesn't
+    /// exist; 409 if it can't be cancelled now (Submitting, Unknown, already being cancelled, final), or if it changed
+    /// while the cancel was being saved.
     /// </remarks>
-    private static async Task<Results<Ok<PaymentInstructionView>, ProblemHttpResult>> CancelAsync(
+    private static async Task<Results<Ok<PaymentInstructionView>, Accepted<PaymentInstructionView>, ProblemHttpResult>> CancelAsync(
         Guid id,
         CancelInstructionRequest request,
         ClaimsPrincipal user,
@@ -56,8 +57,9 @@ internal static class CancelInstructionEndpoints
         return result switch
         {
             CancelInstructionResult.Cancelled => TypedResults.Ok((await store.GetAsync(id, cancellationToken))!),
+            CancelInstructionResult.CancelRequested => TypedResults.Accepted(StatusEndpoints.BasePath + "/" + id, (await store.GetAsync(id, cancellationToken))!),
             CancelInstructionResult.NotFound => TypedResults.Problem(title: "Payment instruction not found.", detail: $"No payment instruction with id {id}.", statusCode: StatusCodes.Status404NotFound),
-            CancelInstructionResult.NotCancellable => TypedResults.Problem(title: "The instruction can't be cancelled.", detail: "Only Pending or ManualReview can be cancelled. Submitting and Unknown may already have been paid: wait until they settle.", statusCode: StatusCodes.Status409Conflict),
+            CancelInstructionResult.NotCancellable => TypedResults.Problem(title: "The instruction can't be cancelled.", detail: "Pending, ManualReview and Succeeded can be cancelled. Submitting and Unknown may already have been paid: wait until they settle. A cancel already in progress, Failed and Cancelled can't be cancelled again.", statusCode: StatusCodes.Status409Conflict),
             CancelInstructionResult.ChangedByAnotherProcess => TypedResults.Problem(title: "The instruction changed meanwhile.", detail: "Read it again and decide on its current state.", statusCode: StatusCodes.Status409Conflict),
             _ => throw new InvalidOperationException($"Unhandled cancel result {result}."),
         };

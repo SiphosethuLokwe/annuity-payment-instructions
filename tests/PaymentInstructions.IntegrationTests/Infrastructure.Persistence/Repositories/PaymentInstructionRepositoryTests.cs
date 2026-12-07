@@ -1,4 +1,5 @@
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.Infrastructure.Persistence.Repositories;
 using PaymentInstructions.Infrastructure.Persistence.UnitOfWork;
@@ -101,7 +102,7 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
     /// A Failed instruction doesn't count as active, so the annuity can get a new one.
     /// </summary>
     [Fact]
-    public async Task HasActiveInstructionAsync_OnlyFailedExists_IsFalse()
+    public async Task GetActiveInstructionStatusAsync_OnlyFailedExists_IsNull()
     {
         string connectionString = await sql.CreateDatabaseAsync();
         PaymentInstruction failed = Builders.Instruction();
@@ -111,7 +112,26 @@ public sealed class PaymentInstructionRepositoryTests(SqlServerFixture sql)
         db.PaymentInstructions.Add(failed);
         await db.SaveChangesAsync();
 
-        Assert.False(await new PaymentInstructionRepository(db).HasActiveInstructionAsync("ANN-100245", CancellationToken.None));
+        Assert.Null(await new PaymentInstructionRepository(db).GetActiveInstructionStatusAsync("ANN-100245", CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A Succeeded instruction being cancelled still holds the annuity, and the creator needs to see that it is
+    /// CancelRequested (a correction in progress) rather than just "live".
+    /// </summary>
+    [Fact]
+    public async Task GetActiveInstructionStatusAsync_CancelRequested_ReturnsIt()
+    {
+        string connectionString = await sql.CreateDatabaseAsync();
+        PaymentInstruction instruction = Builders.Instruction();
+        instruction.ClaimForSubmission(Builders.Now, TimeSpan.FromSeconds(30), "test");
+        instruction.MarkSucceeded("PAY-1", Builders.Now, "test");
+        instruction.Cancel("Amount corrected", Builders.Now, "test");
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(connectionString);
+        db.PaymentInstructions.Add(instruction);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, await new PaymentInstructionRepository(db).GetActiveInstructionStatusAsync("ANN-100245", CancellationToken.None));
     }
 
     /// <summary>

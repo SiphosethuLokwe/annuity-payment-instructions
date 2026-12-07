@@ -38,13 +38,14 @@ internal static class InstructionSql
 
     /// <summary>
     /// Reconcile job: Unknown instructions whose next check is due, plus Submitting ones whose lease has expired
-    /// (the worker that claimed them died or hung).
+    /// (the worker that claimed them died or hung), plus CancelRequested ones whose cancel call is due.
     /// </summary>
     public const string LockDueForReconciliation =
         "SELECT TOP (@batchSize) " + InstructionColumns + " " +
         "FROM [dbo].[PaymentInstruction] WITH (UPDLOCK, READPAST, ROWLOCK) " +
         "WHERE ([StatusId] = 3 AND [NextAttemptAtUtc] <= @nowUtc) " +
         "OR ([StatusId] = 2 AND [LeaseExpiresAtUtc] < @nowUtc) " +
+        "OR ([StatusId] = 8 AND [NextAttemptAtUtc] <= @nowUtc) " +
         "ORDER BY [NextAttemptAtUtc]";
 
     /// <summary>Inbox job: Received messages that are due, oldest first (Id breaks ties, so the order is stable).</summary>

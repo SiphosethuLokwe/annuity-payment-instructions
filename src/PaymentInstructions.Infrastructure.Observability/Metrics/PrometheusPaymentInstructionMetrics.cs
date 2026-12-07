@@ -77,7 +77,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
     /// <summary>An operator's decision on a ManualReview instruction, and whether it was applied, refused or conflicted.</summary>
     public void RecordManualReviewDecision(string decision, string outcome) => _manualReviewDecisions.WithLabels(decision, outcome).Inc();
 
-    /// <summary>An operator cancel request, and whether it was applied, refused or conflicted.</summary>
+    /// <summary>An operator cancel request: applied (cancelled now), cancel_requested (sent to the Payment Service), refused or conflicted.</summary>
     public void RecordCancellation(string outcome) => _cancellations.WithLabels(outcome).Inc();
 
     /// <summary>One outbox event was acknowledged by Kafka.</summary>
@@ -151,7 +151,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
             _submissions.WithLabels(outcome);
         }
 
-        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Failed, MetricOutcomes.NotReceived, MetricOutcomes.Inconclusive, MetricOutcomes.LeaseExpired, MetricOutcomes.Error })
+        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Failed, MetricOutcomes.NotReceived, MetricOutcomes.Inconclusive, MetricOutcomes.LeaseExpired, MetricOutcomes.Error, MetricOutcomes.CancelConfirmed, MetricOutcomes.CancelRefused, MetricOutcomes.CancelNotFound })
         {
             _reconciliations.WithLabels(outcome);
         }
@@ -166,7 +166,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
             }
         }
 
-        foreach (string outcome in new[] { MetricOutcomes.Applied, MetricOutcomes.Refused, MetricOutcomes.Conflict })
+        foreach (string outcome in new[] { MetricOutcomes.Applied, MetricOutcomes.Refused, MetricOutcomes.Conflict, MetricOutcomes.CancelRequested })
         {
             _cancellations.WithLabels(outcome);
         }

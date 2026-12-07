@@ -177,6 +177,94 @@ public sealed class ReconcileInstructionsHandlerTests
     }
 
     /// <summary>
+    /// A correction of a Succeeded instruction: reconciliation sends the cancel (never a status GET or a payment),
+    /// and on confirmation the instruction is Cancelled, which frees the annuity.
+    /// </summary>
+    [Fact]
+    public async Task ReconcileDueAsync_CancelRequestedAndConfirmed_IsCancelled()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.Cancelled, Code = "OK" });
+
+        int reconciled = await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(1, reconciled);
+        Assert.Equal(["P-12345"], _paymentService.CancelRequests);
+        Assert.Empty(_paymentService.StatusQueries);
+        Assert.Empty(_paymentService.Submissions);
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.CancelConfirmed}"));
+    }
+
+    /// <summary>
+    /// The Payment Service said no (too late): still live there, so back to Succeeded with the reason.
+    /// </summary>
+    [Fact]
+    public async Task ReconcileDueAsync_CancelRefused_GoesBackToSucceeded()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.Refused, Code = "CANCEL_NOT_ALLOWED" });
+
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.Succeeded, instruction.Status);
+        Assert.Equal("CANCEL_NOT_ALLOWED", instruction.LastErrorCode);
+        Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.CancelRefused}"));
+    }
+
+    /// <summary>
+    /// No clear answer: stays CancelRequested and is tried again; after the limit a person decides.
+    /// </summary>
+    [Fact]
+    public async Task ReconcileDueAsync_CancelInconclusive_StaysThenGoesToManualReviewAtTheLimit()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.Inconclusive, Code = "HTTP_503" });
+
+        await Handler(maxReconciliationAttempts: 2).ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+        Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.Inconclusive}"));
+
+        _time.SetUtcNow(instruction.NextAttemptAtUtc);
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.Inconclusive, Code = "TIMEOUT" });
+        await Handler(maxReconciliationAttempts: 2).ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
+        Assert.Equal(1, _metrics.Count($"manual_review:{MetricOutcomes.StageReconciliation}"));
+    }
+
+    /// <summary>
+    /// The Payment Service has no payment under a reference we hold as Succeeded: that contradicts our records, so
+    /// a person looks at it rather than the system guessing.
+    /// </summary>
+    [Fact]
+    public async Task ReconcileDueAsync_CancelNotFound_GoesToManualReview()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.NotFound, Code = "NOT_FOUND" });
+
+        await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
+        Assert.Equal("NOT_FOUND", instruction.LastErrorCode);
+    }
+
+    /// <summary>
+    /// Adds a Succeeded instruction an operator asked to cancel (CancelRequested, due now).
+    /// </summary>
+    private PaymentInstruction CancelRequested()
+    {
+        PaymentInstruction instruction = TestData.Instruction();
+        instruction.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
+        instruction.MarkSucceeded("PAY-889", TestData.Now, "test");
+        instruction.Cancel("Amount corrected", TestData.Now, "operator:operations-console");
+        instruction.ClearRecordedTransitions();
+        _instructions.Instructions.Add(instruction);
+        return instruction;
+    }
+
+    /// <summary>
     /// Adds an instruction that timed out on submission (Unknown, check due now).
     /// </summary>
     private PaymentInstruction Unknown()

@@ -84,6 +84,29 @@ public sealed class SecuritySetupTests : IDisposable
     }
 
     [Fact]
+    public async Task Cancel_NoToken_ReturnsUnauthorized()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+
+        using HttpResponseMessage response = await _httpClient.PostAsync(new Uri("/payments/P-12345/cancel", UriKind.Relative), null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Succeeded", (string?)(await _client.FindAdminPaymentAsync("P-12345"))?["status"]);
+    }
+
+    [Fact]
+    public async Task Cancel_TokenWithReadScopeOnly_ReturnsForbidden()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        string token = TestTokens.Create(PaymentClient.ReadScope);
+
+        using HttpResponseMessage response = await _client.CancelAsync("P-12345", token);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("Succeeded", (string?)(await _client.FindAdminPaymentAsync("P-12345"))?["status"]);
+    }
+
+    [Fact]
     public async Task GetStatus_NoToken_ReturnsUnauthorized()
     {
         using HttpResponseMessage response = await _httpClient.GetAsync(new Uri("/payments/P-12345", UriKind.Relative));

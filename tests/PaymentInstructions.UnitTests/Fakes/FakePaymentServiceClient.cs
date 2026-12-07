@@ -19,6 +19,16 @@ internal sealed class FakePaymentServiceClient : IPaymentServiceClient
     public Queue<StatusLookup> StatusOutcomes { get; } = new();
 
     /// <summary>
+    /// The answers to the next cancel calls, in order.
+    /// </summary>
+    public Queue<CancelOutcome> CancelOutcomes { get; } = new();
+
+    /// <summary>
+    /// Every reference a cancel was sent for.
+    /// </summary>
+    public List<string> CancelRequests { get; } = [];
+
+    /// <summary>
     /// Every submission sent, so a test can prove something was or wasn't sent.
     /// </summary>
     public List<PaymentSubmission> Submissions { get; } = [];
@@ -48,5 +58,14 @@ internal sealed class FakePaymentServiceClient : IPaymentServiceClient
     {
         StatusQueries.Add(reference);
         return Task.FromResult(StatusOutcomes.Dequeue());
+    }
+
+    /// <summary>
+    /// Records the cancel and returns the next queued answer.
+    /// </summary>
+    public Task<CancelOutcome> CancelAsync(string reference, CancellationToken cancellationToken)
+    {
+        CancelRequests.Add(reference);
+        return Task.FromResult(CancelOutcomes.Dequeue());
     }
 }

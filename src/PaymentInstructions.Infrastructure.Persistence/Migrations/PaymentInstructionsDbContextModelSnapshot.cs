@@ -190,6 +190,11 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
                         {
                             Id = (byte)7,
                             Name = "Cancelled"
+                        },
+                        new
+                        {
+                            Id = (byte)8,
+                            Name = "CancelRequested"
                         });
                 });
 
@@ -352,7 +357,7 @@ namespace PaymentInstructions.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("Status", "NextAttemptAtUtc")
                         .HasDatabaseName("IX_PaymentInstruction_Due")
-                        .HasFilter("[StatusId] IN (1, 2, 3)");
+                        .HasFilter("[StatusId] IN (1, 2, 3, 8)");
 
                     SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status", "NextAttemptAtUtc"), new[] { "LeaseExpiresAtUtc" });
 

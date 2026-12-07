@@ -74,8 +74,9 @@ public sealed class PaymentInstruction
     public byte[] RowVersion { get; private set; } = [];
 
     /// <summary>
-    /// True once the instruction is finished: Succeeded, Failed or Cancelled. No method moves it out of these
-    /// statuses, and the annuity is free for a new instruction once it is Failed or Cancelled.
+    /// True once the payment flow is finished: Succeeded, Failed or Cancelled. No worker moves it out of these
+    /// statuses; the one exception is an operator cancelling a Succeeded instruction (to CancelRequested). The
+    /// annuity is free for a new instruction once it is Failed or Cancelled.
     /// </summary>
     public bool IsFinal => Status is PaymentInstructionStatus.Succeeded or PaymentInstructionStatus.Failed or PaymentInstructionStatus.Cancelled;
 
@@ -403,21 +404,92 @@ public sealed class PaymentInstruction
     }
 
     /// <summary>
-    /// Pending or ManualReview to <b>Cancelled</b>: an operator withdraws the instruction, usually to correct it
-    /// (amounts and bank details can't be amended). Frees the annuity, so the corrected activation creates a new
-    /// instruction with a new reference. Final status.
+    /// An operator withdraws the instruction, usually to correct it (amounts and bank details can't be amended).
+    /// Pending or ManualReview go straight to <b>Cancelled</b>: nothing is live at the Payment Service (for
+    /// ManualReview, a person has checked). Succeeded goes to <b>CancelRequested</b>: it is live there, so
+    /// reconciliation must get the Payment Service to cancel it first, and it keeps holding the annuity until then.
     /// </summary>
     /// <remarks>
-    /// Called by the cancel API (<c>CancelInstructionHandler</c>). Submitting and Unknown are refused because the
-    /// Payment Service may already have paid; Succeeded has paid. A submit job that claims the row first makes this
-    /// save fail on <c>RowVersion</c>, so a cancel never races a send.
+    /// Called by the cancel API (<c>CancelInstructionHandler</c>). Submitting and Unknown are refused: they may have
+    /// been paid and we don't know yet, so wait until they settle. A worker that changes the row first makes this
+    /// save fail on <c>RowVersion</c>, so a cancel never overwrites a send.
     /// </remarks>
     public void Cancel(string reason, DateTime nowUtc, string actor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.Pending, PaymentInstructionStatus.ManualReview);
 
+        if (Status == PaymentInstructionStatus.Succeeded)
+        {
+            ReconciliationAttempts = 0;
+            NextAttemptAtUtc = nowUtc;
+            LastErrorCode = null;
+            MoveTo(PaymentInstructionStatus.CancelRequested, $"Cancel requested by operator; asking the Payment Service. {reason}", actor, nowUtc);
+            return;
+        }
+
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.Pending, PaymentInstructionStatus.ManualReview);
         MoveTo(PaymentInstructionStatus.Cancelled, $"Cancelled by operator. {reason}", actor, nowUtc);
+    }
+
+    /// <summary>
+    /// CancelRequested to <b>Cancelled</b>: the Payment Service confirmed the cancel, so it will make no more
+    /// payments for this reference. Frees the annuity for the corrected instruction. Final status.
+    /// </summary>
+    /// <remarks>Called by reconciliation (<c>ReconcileInstructionsHandler</c>).</remarks>
+    public void MarkCancelledByPaymentService(DateTime nowUtc, string actor)
+    {
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.CancelRequested);
+
+        LastErrorCode = null;
+        MoveTo(PaymentInstructionStatus.Cancelled, "Cancel confirmed by the Payment Service", actor, nowUtc);
+    }
+
+    /// <summary>
+    /// CancelRequested back to <b>Succeeded</b>: the Payment Service refused to cancel (for example the payment run
+    /// has started, or it was never live there). The instruction is still live, so it keeps the annuity; the refusal
+    /// is on the audit row and in <see cref="LastErrorCode"/> for the operator.
+    /// </summary>
+    /// <remarks>Called by reconciliation (<c>ReconcileInstructionsHandler</c>).</remarks>
+    public void MarkCancelRefusedByPaymentService(string reasonCode, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonCode);
+        EnsureStatus(PaymentInstructionStatus.Succeeded, PaymentInstructionStatus.CancelRequested);
+
+        LastErrorCode = reasonCode;
+        MoveTo(PaymentInstructionStatus.Succeeded, $"Cancel refused by the Payment Service: {reasonCode}", actor, nowUtc);
+    }
+
+    /// <summary>
+    /// Stays <b>CancelRequested</b>: the cancel call gave no clear answer (timeout, 503, no token). Adds 1 to
+    /// <see cref="ReconciliationAttempts"/>, records the attempt and schedules the next at <paramref name="nextAttemptAtUtc"/>.
+    /// </summary>
+    /// <remarks>
+    /// Called by reconciliation. Unlike a payment, a cancel is idempotent (cancelling twice leaves it cancelled), so
+    /// it is simply sent again. After <paramref name="maxAttempts"/> tries it goes to <b>ManualReview</b>.
+    /// </remarks>
+    public void MarkCancelInconclusive(string errorCode, DateTime nowUtc, DateTime nextAttemptAtUtc, int maxAttempts, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
+        EnsureStatus(PaymentInstructionStatus.CancelRequested, PaymentInstructionStatus.CancelRequested);
+
+        ReconciliationAttempts++;
+        LastErrorCode = errorCode;
+        _recordedChecks.Add(new StatusCheck
+        {
+            Attempt = ReconciliationAttempts,
+            OutcomeCode = errorCode,
+            Actor = actor,
+            CheckedAtUtc = nowUtc,
+        });
+
+        if (ReconciliationAttempts >= maxAttempts)
+        {
+            MoveTo(PaymentInstructionStatus.ManualReview, $"Cancel attempts exhausted ({ReconciliationAttempts}): {errorCode}", actor, nowUtc);
+            return;
+        }
+
+        NextAttemptAtUtc = nextAttemptAtUtc;
+        UpdatedAtUtc = nowUtc;
     }
 
     /// <summary>

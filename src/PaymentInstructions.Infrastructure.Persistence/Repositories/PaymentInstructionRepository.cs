@@ -21,15 +21,17 @@ internal sealed class PaymentInstructionRepository(PaymentInstructionsDbContext 
     public Task<PaymentInstruction?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         db.PaymentInstructions.FirstOrDefaultAsync(i => i.Id == id, cancellationToken);
 
-    /// <summary>True if the annuity already has an instruction that isn't Failed or Cancelled.</summary>
+    /// <summary>The status of the annuity's instruction that isn't Failed or Cancelled, or null if there is none.</summary>
     /// <remarks>
-    /// Called by <c>CreateInstructionFromInboxHandler</c> to reject a second activation with a clear reason. The
+    /// Called by <c>CreateInstructionFromInboxHandler</c> to reject a second activation with a clear reason, or to wait
+    /// while a cancel is in progress. The
     /// filtered unique index <c>UX_PaymentInstruction_ActivePerAnnuity</c> is the real guarantee if two arrive at once.
     /// </remarks>
-    public Task<bool> HasActiveInstructionAsync(string annuityId, CancellationToken cancellationToken) =>
-        db.PaymentInstructions.AnyAsync(
-            i => i.AnnuityId == annuityId && i.Status != PaymentInstructionStatus.Failed && i.Status != PaymentInstructionStatus.Cancelled,
-            cancellationToken);
+    public Task<PaymentInstructionStatus?> GetActiveInstructionStatusAsync(string annuityId, CancellationToken cancellationToken) =>
+        db.PaymentInstructions
+            .Where(i => i.AnnuityId == annuityId && i.Status != PaymentInstructionStatus.Failed && i.Status != PaymentInstructionStatus.Cancelled)
+            .Select(i => (PaymentInstructionStatus?)i.Status)
+            .FirstOrDefaultAsync(cancellationToken);
 
     /// <summary>Claims up to <paramref name="batchSize"/> Pending instructions that are due, and locks them until the transaction commits.</summary>
     /// <remarks>Called by <c>SubmitDueInstructionsHandler</c> inside <c>ExecuteInTransactionAsync</c>. See <c>InstructionSql.LockDueForSubmission</c>.</remarks>

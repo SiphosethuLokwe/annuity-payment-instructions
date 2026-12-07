@@ -17,6 +17,8 @@ public sealed record AdminPaymentView
     /// the tests check.
     /// </summary>
     public required int Executions { get; init; }
+    /// <summary>How many cancel requests reached this payment, retries and refused ones included.</summary>
+    public required int CancelRequests { get; init; }
 
     /// <summary>Builds the row from the ledger entry.</summary>
     internal static AdminPaymentView From(PaymentEntry entry) => new()
@@ -28,5 +30,6 @@ public sealed record AdminPaymentView
         ReasonCode = entry.Result?.ReasonCode,
         RequestsReceived = entry.RequestsReceived,
         Executions = entry.Executions,
+        CancelRequests = entry.CancelRequests,
     };
 }

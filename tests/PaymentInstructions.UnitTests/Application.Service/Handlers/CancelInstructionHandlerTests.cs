@@ -68,6 +68,25 @@ public sealed class CancelInstructionHandlerTests
         Assert.Equal(1, _metrics.Count($"cancel:{MetricOutcomes.Refused}"));
     }
 
+    /// <summary>
+    /// A Succeeded instruction is live at the Payment Service: the cancel is requested, not done, and reconciliation
+    /// takes it from here.
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_Succeeded_RequestsTheCancelFromThePaymentService()
+    {
+        PaymentInstruction instruction = TestData.Instruction();
+        instruction.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
+        instruction.MarkSucceeded("PAY-889", TestData.Now, "test");
+        Added(instruction);
+
+        CancelInstructionResult result = await Handler().CancelAsync(Command(instruction), CancellationToken.None);
+
+        Assert.Equal(CancelInstructionResult.CancelRequested, result);
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+        Assert.Equal(1, _metrics.Count($"cancel:{MetricOutcomes.CancelRequested}"));
+    }
+
     [Fact]
     public async Task CancelAsync_UnknownInstruction_IsNotFound()
     {

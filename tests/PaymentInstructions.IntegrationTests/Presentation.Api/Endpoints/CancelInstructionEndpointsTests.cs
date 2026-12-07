@@ -78,6 +78,27 @@ public sealed class CancelInstructionEndpointsTests(SqlServerFixture sql) : IAsy
     }
 
     /// <summary>
+    /// A Succeeded instruction can't be cancelled on our side alone: 202, CancelRequested, and the annuity stays held
+    /// (the database refuses a second live instruction) until the Payment Service confirms.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_Succeeded_Returns202CancelRequestedAndTheAnnuityStaysHeld()
+    {
+        PaymentInstruction succeeded = TestInstruction();
+        succeeded.ClaimForSubmission(Builders.Now, TimeSpan.FromSeconds(30), "test");
+        succeeded.MarkSucceeded("PAY-889", Builders.Now, "test");
+        (ManualReviewApiFactory api, PaymentInstruction instruction) = await WithInstructionAsync(succeeded);
+
+        HttpResponseMessage response = await Client(api, ReviewScope).PostAsJsonAsync(Path(instruction), Body());
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, await StatusAsync(instruction));
+        await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(_connectionString!);
+        db.PaymentInstructions.Add(Builders.Instruction(reference: "P-12346"));
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    /// <summary>
     /// Unknown may already have been paid: refused with 409, and nothing changes.
     /// </summary>
     [Fact]

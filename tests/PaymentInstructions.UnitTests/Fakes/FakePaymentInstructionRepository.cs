@@ -28,13 +28,14 @@ internal sealed class FakePaymentInstructionRepository : IPaymentInstructionRepo
         Task.FromResult(Instructions.Find(i => i.Id == id));
 
     /// <summary>
-    /// True if the annuity has an instruction that isn't Failed or Cancelled, matching the database's filtered unique
-    /// index.
+    /// The status of the annuity's instruction that isn't Failed or Cancelled (matching the database's filtered unique
+    /// index), or null if it has none.
     /// </summary>
-    public Task<bool> HasActiveInstructionAsync(string annuityId, CancellationToken cancellationToken) =>
-        Task.FromResult(Instructions.Exists(i =>
-            i.AnnuityId == annuityId
-            && i.Status is not PaymentInstructionStatus.Failed and not PaymentInstructionStatus.Cancelled));
+    public Task<PaymentInstructionStatus?> GetActiveInstructionStatusAsync(string annuityId, CancellationToken cancellationToken) =>
+        Task.FromResult(Instructions
+            .Where(i => i.AnnuityId == annuityId && i.Status is not PaymentInstructionStatus.Failed and not PaymentInstructionStatus.Cancelled)
+            .Select(i => (PaymentInstructionStatus?)i.Status)
+            .FirstOrDefault());
 
     /// <summary>
     /// Pending instructions that are due, up to the batch size.
@@ -45,10 +46,10 @@ internal sealed class FakePaymentInstructionRepository : IPaymentInstructionRepo
             .Take(batchSize)]);
 
     /// <summary>
-    /// Unknown instructions that are due, plus Submitting ones whose lease has expired.
+    /// Unknown and CancelRequested instructions that are due, plus Submitting ones whose lease has expired.
     /// </summary>
     public Task<IReadOnlyList<PaymentInstruction>> LockDueForReconciliationAsync(int batchSize, DateTime nowUtc, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<PaymentInstruction>>([.. Instructions
-            .Where(i => (i.Status == PaymentInstructionStatus.Unknown && i.NextAttemptAtUtc <= nowUtc) || i.IsLeaseExpired(nowUtc))
+            .Where(i => (i.Status is PaymentInstructionStatus.Unknown or PaymentInstructionStatus.CancelRequested && i.NextAttemptAtUtc <= nowUtc) || i.IsLeaseExpired(nowUtc))
             .Take(batchSize)]);
 }

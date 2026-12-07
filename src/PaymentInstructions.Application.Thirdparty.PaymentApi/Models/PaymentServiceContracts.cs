@@ -45,4 +45,5 @@ internal static class PaymentResponseStatuses
     public const string Succeeded = "Succeeded";
     public const string Failed = "Failed";
     public const string Rejected = "Rejected";
+    public const string Cancelled = "Cancelled";
 }

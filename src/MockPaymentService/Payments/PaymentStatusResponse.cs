@@ -13,7 +13,13 @@ public sealed record PaymentStatusResponse
     {
         PaymentId = result.PaymentId,
         Reference = result.Reference,
-        Status = result.Status == PaymentStatus.Succeeded ? PaymentLookupStatus.Succeeded : PaymentLookupStatus.Failed,
+        Status = result.Status switch
+        {
+            PaymentStatus.Succeeded => PaymentLookupStatus.Succeeded,
+            PaymentStatus.Rejected => PaymentLookupStatus.Failed,
+            PaymentStatus.Cancelled => PaymentLookupStatus.Cancelled,
+            _ => throw new InvalidOperationException($"Unhandled payment status {result.Status}."),
+        },
         ReasonCode = result.ReasonCode,
     };
 }

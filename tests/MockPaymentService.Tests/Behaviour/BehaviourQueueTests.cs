@@ -33,15 +33,33 @@ public sealed class BehaviourQueueTests
         Assert.False(_queue.TryTakeStatusUnavailable());
     }
 
+    /// <summary>
+    /// Cancel behaviours wait for cancel calls, in the order queued, and are not used up by submissions or status checks.
+    /// </summary>
     [Fact]
-    public void Clear_QueuedModes_EmptiesBothQueues()
+    public void NextCancelMode_CancelModesQueued_OnlyCancelCallsUseThemInOrder()
+    {
+        _queue.Enqueue(BehaviourMode.CancelUnavailable, 1);
+        _queue.Enqueue(BehaviourMode.CancelRefused, 1);
+
+        Assert.Equal(BehaviourMode.Success, _queue.NextSubmitMode());
+        Assert.False(_queue.TryTakeStatusUnavailable());
+        Assert.Equal(BehaviourMode.CancelUnavailable, _queue.NextCancelMode());
+        Assert.Equal(BehaviourMode.CancelRefused, _queue.NextCancelMode());
+        Assert.Equal(BehaviourMode.Success, _queue.NextCancelMode());
+    }
+
+    [Fact]
+    public void Clear_QueuedModes_EmptiesAllQueues()
     {
         _queue.Enqueue(BehaviourMode.Slow, 2);
         _queue.Enqueue(BehaviourMode.StatusUnavailable, 2);
+        _queue.Enqueue(BehaviourMode.CancelRefused, 2);
 
         _queue.Clear();
 
         Assert.Equal(BehaviourMode.Success, _queue.NextSubmitMode());
         Assert.False(_queue.TryTakeStatusUnavailable());
+        Assert.Equal(BehaviourMode.Success, _queue.NextCancelMode());
     }
 }

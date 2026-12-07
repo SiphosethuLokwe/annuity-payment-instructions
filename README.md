@@ -108,7 +108,8 @@ scripts/mock-behaviour.sh clear
 scripts/review.sh P-12346 Resend "Provider was down all morning; confirmed nothing was received"   # back to Pending, sent again with the same key
 # or: scripts/review.sh P-12346 MarkSucceeded "On the provider's settlement report" PAY-889
 # or: scripts/review.sh P-12346 Cancel "Annuity closed; claims team to handle"
-# To correct a Pending instruction (amounts can't be amended): cancel it, then publish the corrected activation
+# To correct an instruction (amounts can't be amended): cancel it, then publish the corrected activation.
+# Pending: cancelled at once (200). Succeeded: 202 CancelRequested, then cancelled at the Payment Service.
 # scripts/cancel.sh P-12346 "Amount corrected by the annuity team"
 ```
 If Keycloak was already running before this client was added, recreate it once so the realm is re-imported: `docker compose up -d --force-recreate keycloak`.

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using PaymentInstructions.Application.Service.Models;
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Entities.Exceptions;
 using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.Domain.Repository;
@@ -11,7 +12,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 
 /// <summary>
 /// Cancels an instruction for an operator, so it can be corrected: amounts and bank details can't be amended, so a
-/// correction is cancel, then a new activation with the corrected values. Goes through the state machine, so the
+/// correction is cancel, then a new activation with the corrected values. Pending and ManualReview are cancelled at
+/// once; Succeeded becomes CancelRequested, and reconciliation gets the Payment Service to cancel it. Goes through the state machine, so the
 /// cancel gets its audit row (operator and reason) and its status event like any other change.
 /// </summary>
 /// <remarks>
@@ -62,6 +64,13 @@ public sealed class CancelInstructionHandler(
             metrics.RecordCancellation(MetricOutcomes.Conflict);
             logger.LogWarning(ex, "Cancel of {InstructionReference} not saved: the row changed meanwhile", instruction.Reference);
             return CancelInstructionResult.ChangedByAnotherProcess;
+        }
+
+        if (instruction.Status == PaymentInstructionStatus.CancelRequested)
+        {
+            metrics.RecordCancellation(MetricOutcomes.CancelRequested);
+            logger.LogInformation("Cancel of {InstructionReference} requested by {Actor}; reconciliation will ask the Payment Service", instruction.Reference, command.Actor);
+            return CancelInstructionResult.CancelRequested;
         }
 
         metrics.RecordCancellation(MetricOutcomes.Applied);

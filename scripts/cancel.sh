@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Cancels an instruction so it can be corrected, as the operations console would, through the gateway.
 #   scripts/cancel.sh P-12345 "Amount corrected by the annuity team"
-# Only Pending or ManualReview can be cancelled (409 otherwise). Then publish the corrected activation with a new
-# eventId: it creates a new instruction with a new reference.
+# Pending and ManualReview are cancelled at once (200). Succeeded returns 202 CancelRequested: the reconciler asks the
+# Payment Service to cancel, and the annuity stays held until it confirms. Submitting and Unknown get 409 (wait).
+# Then publish the corrected activation with a new eventId: it creates a new instruction with a new reference
+# (if it arrives while CancelRequested, it waits in the inbox until the cancel is confirmed).
 # Uses the operations-console client, the only one with scope payment-instructions.review.
 source "$(dirname "$0")/_common.sh"
 
