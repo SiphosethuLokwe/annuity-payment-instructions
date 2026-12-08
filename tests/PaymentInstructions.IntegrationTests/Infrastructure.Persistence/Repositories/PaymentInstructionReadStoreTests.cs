@@ -1,4 +1,5 @@
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Models.Queries;
 using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.Infrastructure.Persistence.Repositories;
@@ -56,7 +57,7 @@ public sealed class PaymentInstructionReadStoreTests(SqlServerFixture sql)
 
         IReadOnlyList<StatusCount> counts = await new PaymentInstructionReadStore(db).CountByStatusAsync(CancellationToken.None);
 
-        Assert.Equal(7, counts.Count);
+        Assert.Equal(Enum.GetValues<PaymentInstructionStatus>().Length, counts.Count);
         Assert.Equal(1, counts.Single(c => c.Status == "Pending").Count);
         Assert.Equal(0, counts.Single(c => c.Status == "Unknown").Count);
     }

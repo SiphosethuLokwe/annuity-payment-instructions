@@ -235,19 +235,23 @@ public sealed class ReconcileInstructionsHandlerTests
     }
 
     /// <summary>
-    /// The Payment Service has no payment under a reference we hold as Succeeded: that contradicts our records, so
-    /// a person looks at it rather than the system guessing.
+    /// Nothing live at the Payment Service (404, or it holds the payment as rejected): that contradicts our Succeeded
+    /// record, but nothing can be paid by it. Cancelled, so the correction can go ahead, with the code kept and a
+    /// metric for someone to look into the contradiction.
     /// </summary>
-    [Fact]
-    public async Task ReconcileDueAsync_CancelNotFound_GoesToManualReview()
+    [Theory]
+    [InlineData("NOT_FOUND")]
+    [InlineData("PAYMENT_NOT_ACTIVE")]
+    public async Task ReconcileDueAsync_CancelNotLive_IsCancelledAndFlagged(string code)
     {
         PaymentInstruction instruction = CancelRequested();
-        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.NotFound, Code = "NOT_FOUND" });
+        _paymentService.CancelOutcomes.Enqueue(new CancelOutcome { Kind = CancelOutcomeKind.NotLive, Code = code });
 
         await Handler().ReconcileUnknownInstructionsAsync(CancellationToken.None);
 
-        Assert.Equal(PaymentInstructionStatus.ManualReview, instruction.Status);
-        Assert.Equal("NOT_FOUND", instruction.LastErrorCode);
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.Equal(code, instruction.LastErrorCode);
+        Assert.Equal(1, _metrics.Count($"reconciliation:{MetricOutcomes.CancelNotLive}"));
     }
 
     /// <summary>

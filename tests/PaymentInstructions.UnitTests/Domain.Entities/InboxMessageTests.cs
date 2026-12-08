@@ -115,6 +115,24 @@ public sealed class InboxMessageTests
         Assert.Equal(InboxMessageStatus.Failed, message.Status);
     }
 
+    /// <summary>
+    /// Waiting for something else to finish (a cancel at the Payment Service) is not a failed attempt: the attempt
+    /// count is unchanged, so the wait can't mark the message Failed.
+    /// </summary>
+    [Fact]
+    public void WaitUntil_Received_KeepsTheAttemptsAndSchedulesTheNextLook()
+    {
+        InboxMessage message = Received();
+        DateTime next = Now.AddSeconds(10);
+
+        message.WaitUntil("CANCEL_IN_PROGRESS", next);
+
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
+        Assert.Equal(0, message.ProcessingAttempts);
+        Assert.Equal(next, message.NextAttemptAtUtc);
+        Assert.Equal("CANCEL_IN_PROGRESS", message.LastErrorCode);
+    }
+
     [Fact]
     public void Defer_Received_MovesTheNextAttempt()
     {

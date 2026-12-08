@@ -392,7 +392,8 @@ public sealed class PaymentInstruction
 
     /// <summary>
     /// ManualReview to <b>Cancelled</b>. Operator decision: this instruction will not be paid. Frees the annuity
-    /// for a new instruction. Final status.
+    /// for a new instruction. Final status. If the Payment Service accepted it (it has a payment id, so it got here
+    /// from a cancel that ran out of attempts), it goes to <b>CancelRequested</b> instead: it may still be live there.
     /// </summary>
     /// <remarks>Called by the review API (<c>ResolveManualReviewHandler</c>).</remarks>
     public void CancelAfterReview(string reason, DateTime nowUtc, string actor)
@@ -400,14 +401,21 @@ public sealed class PaymentInstruction
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.ManualReview);
 
+        if (IsAcceptedByPaymentService)
+        {
+            RequestCancelAtPaymentService(reason, actor, nowUtc);
+            return;
+        }
+
         MoveTo(PaymentInstructionStatus.Cancelled, $"Manual review: cancelled. {reason}", actor, nowUtc);
     }
 
     /// <summary>
     /// An operator withdraws the instruction, usually to correct it (amounts and bank details can't be amended).
     /// Pending or ManualReview go straight to <b>Cancelled</b>: nothing is live at the Payment Service (for
-    /// ManualReview, a person has checked). Succeeded goes to <b>CancelRequested</b>: it is live there, so
-    /// reconciliation must get the Payment Service to cancel it first, and it keeps holding the annuity until then.
+    /// ManualReview, a person has checked). Succeeded, or ManualReview left by a cancel that ran out of attempts, goes
+    /// to <b>CancelRequested</b>: it is or may be live there, so reconciliation must get the Payment Service to cancel
+    /// it first, and it keeps holding the annuity until then.
     /// </summary>
     /// <remarks>
     /// Called by the cancel API (<c>CancelInstructionHandler</c>). Submitting and Unknown are refused: they may have
@@ -418,12 +426,9 @@ public sealed class PaymentInstruction
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
-        if (Status == PaymentInstructionStatus.Succeeded)
+        if (Status == PaymentInstructionStatus.Succeeded || (Status == PaymentInstructionStatus.ManualReview && IsAcceptedByPaymentService))
         {
-            ReconciliationAttempts = 0;
-            NextAttemptAtUtc = nowUtc;
-            LastErrorCode = null;
-            MoveTo(PaymentInstructionStatus.CancelRequested, $"Cancel requested by operator; asking the Payment Service. {reason}", actor, nowUtc);
+            RequestCancelAtPaymentService(reason, actor, nowUtc);
             return;
         }
 
@@ -460,6 +465,21 @@ public sealed class PaymentInstruction
     }
 
     /// <summary>
+    /// CancelRequested to <b>Cancelled</b>: the Payment Service has no live payment under this reference (404, or it
+    /// says the payment was rejected there). That contradicts our record, so the code is kept in
+    /// <see cref="LastErrorCode"/> for someone to look into, but nothing can be paid by it, so the annuity is freed.
+    /// </summary>
+    /// <remarks>Called by reconciliation, which also logs it as an error.</remarks>
+    public void MarkNotLiveAtPaymentService(string code, DateTime nowUtc, string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        EnsureStatus(PaymentInstructionStatus.Cancelled, PaymentInstructionStatus.CancelRequested);
+
+        LastErrorCode = code;
+        MoveTo(PaymentInstructionStatus.Cancelled, $"Not live at the Payment Service ({code}); cancelled", actor, nowUtc);
+    }
+
+    /// <summary>
     /// Stays <b>CancelRequested</b>: the cancel call gave no clear answer (timeout, 503, no token). Adds 1 to
     /// <see cref="ReconciliationAttempts"/>, records the attempt and schedules the next at <paramref name="nextAttemptAtUtc"/>.
     /// </summary>
@@ -490,6 +510,23 @@ public sealed class PaymentInstruction
 
         NextAttemptAtUtc = nextAttemptAtUtc;
         UpdatedAtUtc = nowUtc;
+    }
+
+    /// <summary>
+    /// True once the Payment Service accepted the instruction (it gave a payment id). Such an instruction may be live
+    /// there, so it can only be cancelled through the Payment Service.
+    /// </summary>
+    private bool IsAcceptedByPaymentService => ExternalPaymentId is not null;
+
+    /// <summary>
+    /// To <b>CancelRequested</b>: reconciliation is due now and asks the Payment Service to cancel. Fresh attempts.
+    /// </summary>
+    private void RequestCancelAtPaymentService(string reason, string actor, DateTime nowUtc)
+    {
+        ReconciliationAttempts = 0;
+        NextAttemptAtUtc = nowUtc;
+        LastErrorCode = null;
+        MoveTo(PaymentInstructionStatus.CancelRequested, $"Cancel requested: {reason}", actor, nowUtc);
     }
 
     /// <summary>

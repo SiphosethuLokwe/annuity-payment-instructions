@@ -34,6 +34,12 @@ public static class PaymentServiceOutcomeCodes
     /// <summary>The status lookup got a 404: the Payment Service never received the payment.</summary>
     public const string NotFound = "NOT_FOUND";
 
+    /// <summary>A cancel refused because the payment is not live there (rejected): nothing to cancel.</summary>
+    public const string PaymentNotActive = "PAYMENT_NOT_ACTIVE";
+
+    /// <summary>The <c>LastErrorCode</c> column is varchar(100); a longer code from the Payment Service is cut to fit.</summary>
+    public const int MaxCodeLength = 100;
+
     /// <summary>Builds a code from an HTTP status, for example <c>HTTP_503</c>.</summary>
     public static string Http(HttpStatusCode status) => $"HTTP_{(int)status}";
 }

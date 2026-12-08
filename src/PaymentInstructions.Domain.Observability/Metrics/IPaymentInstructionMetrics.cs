@@ -38,7 +38,11 @@ public interface IPaymentInstructionMetrics
     /// <summary>An operator decision on a ManualReview instruction: applied, refused (not in review) or conflict.</summary>
     void RecordManualReviewDecision(string decision, string outcome);
 
-    /// <summary>An operator cancel request: applied, refused (not Pending or ManualReview) or conflict. Called by <c>CancelInstructionHandler</c>.</summary>
+    /// <summary>
+    /// An operator cancel request: applied (cancelled at once), cancel_requested (Succeeded, sent to the Payment Service),
+    /// refused (Submitting, Unknown, already CancelRequested, or final), conflict (row changed meanwhile) or rejected
+    /// (invalid request). Called by <c>CancelInstructionHandler</c> and the cancel endpoint.
+    /// </summary>
     void RecordCancellation(string outcome);
 
     /// <summary>Counts one event confirmed by Kafka. Called by <c>PublishOutboxHandler</c>.</summary>

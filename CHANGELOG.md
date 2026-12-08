@@ -26,6 +26,14 @@ All notable changes to this project are documented here. The format follows [Kee
 - The Migrator reads `appsettings.json` from its own folder, whichever folder it is started from.
 
 ### Fixed
+- Correcting an instruction (review fixes on the cancel flow):
+  - An instruction the Payment Service accepted (it has a payment id) can no longer be cancelled locally from `ManualReview`: the cancel endpoint and the review call's `Cancel` send it back to `CancelRequested`. Before, a cancel that ran out of attempts could be cancelled here while still live at the Payment Service, and the correction would then pay the annuity twice.
+  - A corrected activation waiting on a cancel (`CANCEL_IN_PROGRESS`) no longer uses up the inbox's 5 attempts (`InboxMessage.WaitUntil`), so a slow cancel can't mark it `Failed`.
+  - A cancel refused with a blank reason is recorded as `HTTP_422`, and a reason over 100 characters is cut, so the save can't fail and loop every 30 s.
+  - `PAYMENT_NOT_ACTIVE` (and 404) on cancel mean nothing is live at the Payment Service: the instruction is `Cancelled`, logged as an error and counted as `cancel_not_live`, instead of going back to `Succeeded` (or `ManualReview`).
+  - `409` on cancel means "still processing" and is retried, not taken as a refusal.
+  - The `CancelRequested` audit reason is shorter, so a 250-character operator reason is no longer cut.
+  - The cancel endpoint logs each request and each 400, counted as `cancellations_total{outcome="rejected"}`.
 - The submission lease is renewed and saved just before each call. The submitter claims a batch of up to 20 with one 30 s lease and sends them one by one with a 5 s timeout each, so with a slow Payment Service later instructions were sent after their lease had expired, and the reconciler could take one over while it was about to be sent. If the reconciler has touched the row since the claim, the renewal fails on `RowVersion` and the instruction is not sent (`submissions_total{outcome="lease_lost"}`).
 - `500`, `502`, `504` and every other 5xx except `503` from the Payment Service now make the instruction `Unknown`, so its status is checked before anything is resent. They were treated as "not processed" and resent after a backoff, although a 504 from a proxy or a 500 thrown after the commit can follow a payment that went through. `503`, `429`, `408`, `401` and `403` stay transient.
 - A success from the Payment Service without a payment id is no longer recorded as `Succeeded` with the outcome code (`OK`) as its payment id. On submission it becomes `Unknown`; on reconciliation it counts as an inconclusive check (`MISSING_PAYMENT_ID`).

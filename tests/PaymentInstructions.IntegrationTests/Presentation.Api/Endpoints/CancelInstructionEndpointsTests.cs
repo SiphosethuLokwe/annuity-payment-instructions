@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Models.Queries;
+using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 using PaymentInstructions.Infrastructure.Persistence.Context;
 using PaymentInstructions.IntegrationTests.Support;
 
@@ -95,7 +96,7 @@ public sealed class CancelInstructionEndpointsTests(SqlServerFixture sql) : IAsy
         Assert.Equal(PaymentInstructionStatus.CancelRequested, await StatusAsync(instruction));
         await using PaymentInstructionsDbContext db = SqlServerFixture.CreateContext(_connectionString!);
         db.PaymentInstructions.Add(Builders.Instruction(reference: "P-12346"));
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        await Assert.ThrowsAsync<DuplicateKeyException>(() => db.SaveChangesAsync());
     }
 
     /// <summary>

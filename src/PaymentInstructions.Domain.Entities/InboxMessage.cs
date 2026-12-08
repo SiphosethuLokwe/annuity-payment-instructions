@@ -133,6 +133,24 @@ public sealed class InboxMessage
     }
 
     /// <summary>
+    /// Stays <b>Received</b> and is looked at again at <paramref name="nextAttemptAtUtc"/>: it is waiting for
+    /// something else to finish (the annuity's old instruction being cancelled at the Payment Service). Not a failed
+    /// attempt, so <see cref="ProcessingAttempts"/> is unchanged.
+    /// </summary>
+    /// <remarks>
+    /// Called by the inbox job. The wait is bounded by the cancel itself: it ends Cancelled (the message is
+    /// processed), back to Succeeded or in ManualReview (the message is rejected as ActiveInstructionExists).
+    /// </remarks>
+    public void WaitUntil(string reasonCode, DateTime nextAttemptAtUtc)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonCode);
+        EnsureReceived();
+
+        LastErrorCode = reasonCode;
+        NextAttemptAtUtc = nextAttemptAtUtc;
+    }
+
+    /// <summary>
     /// "Don't pick me up again until <paramref name="untilUtc"/>." Pushes <see cref="NextAttemptAtUtc"/> forward
     /// without changing the status, so a claimed message is hidden from other copies of the inbox job.
     /// </summary>

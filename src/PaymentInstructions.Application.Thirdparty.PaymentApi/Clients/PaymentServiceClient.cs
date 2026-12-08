@@ -304,17 +304,21 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         // 404: nothing to cancel under this reference.
         if (status == HttpStatusCode.NotFound)
         {
-            return Cancel(CancelOutcomeKind.NotFound, PaymentServiceOutcomeCodes.NotFound);
+            return Cancel(CancelOutcomeKind.NotLive, PaymentServiceOutcomeCodes.NotFound);
         }
 
-        // 409/422: it answered and said no (too late, or not live). Asking again would get the same answer.
-        if (status is HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
+        // 422: it answered. PAYMENT_NOT_ACTIVE means it holds the payment as rejected, so nothing is live; any other
+        // reason is a "no" (too late), and asking again would get the same answer. A blank reason gets the HTTP status.
+        if (status == HttpStatusCode.UnprocessableEntity)
         {
             PaymentResponse? body = await ReadAsync(response, cancellationToken);
-            return Cancel(CancelOutcomeKind.Refused, body?.ReasonCode ?? PaymentServiceOutcomeCodes.Http(status));
+            string code = string.IsNullOrWhiteSpace(body?.ReasonCode) ? PaymentServiceOutcomeCodes.Http(status) : body.ReasonCode.Trim();
+            return code == PaymentServiceOutcomeCodes.PaymentNotActive
+                ? Cancel(CancelOutcomeKind.NotLive, code)
+                : Cancel(CancelOutcomeKind.Refused, code);
         }
 
-        // Anything else (401, 429, 5xx...) says nothing about the payment: try again later.
+        // Anything else (409 still processing, 401, 429, 5xx...) says nothing final about the payment: try again later.
         return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Http(status));
     }
 
@@ -373,7 +377,8 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
     private static StatusLookup Lookup(StatusLookupKind kind, string code) => new() { Kind = kind, Code = code };
 
     /// <summary>Shorthand for a cancel outcome.</summary>
-    private static CancelOutcome Cancel(CancelOutcomeKind kind, string code) => new() { Kind = kind, Code = code };
+    private static CancelOutcome Cancel(CancelOutcomeKind kind, string code) =>
+        new() { Kind = kind, Code = code.Length > PaymentServiceOutcomeCodes.MaxCodeLength ? code[..PaymentServiceOutcomeCodes.MaxCodeLength] : code };
 
     /// <summary>One log line per Payment Service call with its outcome, searchable by the instruction reference.</summary>
     private void LogOutcome(string reference, string operation, string kind, string code) =>
