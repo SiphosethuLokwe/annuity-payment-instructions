@@ -16,7 +16,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 
 /// <summary>
 /// Resolves Unknown instructions (and Submitting ones whose lease expired after a crash) by asking the
-/// Payment Service what happened. It never resends: "never received" returns the instruction to Pending,
+/// Payment Service what happened. Also carries out cancels an operator asked for on Succeeded instructions
+/// (CancelRequested), by asking the Payment Service to cancel and acting on its answer. It never resends: "never received" returns the instruction to Pending,
 /// and the submission worker resends it with the same reference.
 /// </summary>
 /// <remarks>
@@ -56,14 +57,23 @@ public sealed class ReconcileInstructionsHandler(
             activity?.SetTag(InstructionTracing.ReferenceTag, instruction.Reference);
             try
             {
-                await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);
+                if (instruction.Status == PaymentInstructionStatus.CancelRequested)
+                {
+                    await CancelWithPaymentServiceAsync(instruction, cancellationToken);
+                }
+                else
+                {
+                    await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);
+                }
+
+
                 reconciled++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 unitOfWork.DiscardChanges();
                 metrics.RecordReconciliation(MetricOutcomes.Error);
-                logger.LogError(ex, "Could not reconcile {InstructionReference}; it stays Unknown and is checked again", instruction.Reference);
+                logger.LogError(ex, "Could not reconcile {InstructionReference}; it stays {Status} and is tried again", instruction.Reference, instruction.Status);
             }
         }
 
@@ -163,5 +173,54 @@ public sealed class ReconcileInstructionsHandler(
         }
 
         logger.LogInformation("Reconciled {InstructionReference}: Payment Service says {LookupKind}; now {Status}", instruction.Reference, lookup.Kind, instruction.Status);
+    }
+
+    /// <summary>
+    /// Asks the Payment Service to cancel a CancelRequested instruction and acts on the answer: confirmed = Cancelled
+    /// (the annuity is free for the correction), refused = back to Succeeded (still live there), not found = ManualReview
+    /// (it contradicts our records), no clear answer = stay CancelRequested and send the cancel again later.
+    /// </summary>
+    /// <remarks>
+    /// Unlike a payment, sending the cancel again is safe: cancelling twice leaves it cancelled. After the attempt limit
+    /// (<c>Processing:MaxReconciliationAttempts</c>) the instruction goes to ManualReview, logged as an error.
+    /// </remarks>
+    private async Task CancelWithPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    {
+        CancelOutcome outcome = await paymentService.CancelAsync(instruction.Reference, cancellationToken);
+        DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+
+        switch (outcome.Kind)
+        {
+            case CancelOutcomeKind.Cancelled:
+                instruction.MarkCancelledByPaymentService(nowUtc, Actor);
+                metrics.RecordReconciliation(MetricOutcomes.CancelConfirmed);
+                break;
+            case CancelOutcomeKind.Refused:
+                instruction.MarkCancelRefusedByPaymentService(outcome.Code, nowUtc, Actor);
+                metrics.RecordReconciliation(MetricOutcomes.CancelRefused);
+                break;
+            case CancelOutcomeKind.NotFound:
+                // Our records say the Payment Service accepted it; it says it has nothing. A person must look.
+                instruction.MarkCancelInconclusive(outcome.Code, nowUtc, nowUtc, maxAttempts: 1, Actor);
+                metrics.RecordReconciliation(MetricOutcomes.CancelNotFound);
+                break;
+            case CancelOutcomeKind.Inconclusive:
+                instruction.MarkCancelInconclusive(outcome.Code, nowUtc, nowUtc + backoff.DelayFor(instruction.ReconciliationAttempts + 1), _options.MaxReconciliationAttempts, Actor);
+                metrics.RecordReconciliation(MetricOutcomes.Inconclusive);
+                break;
+            default:
+                throw new InvalidOperationException($"Unhandled cancel outcome {outcome.Kind}.");
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (instruction.Status == PaymentInstructionStatus.ManualReview)
+        {
+            metrics.RecordManualReview(MetricOutcomes.StageReconciliation);
+            logger.LogError("Cancel of {InstructionReference} moved to ManualReview ({CancelCode})", instruction.Reference, outcome.Code);
+            return;
+        }
+
+        logger.LogInformation("Cancel of {InstructionReference}: Payment Service says {CancelKind}; now {Status}", instruction.Reference, outcome.Kind, instruction.Status);
     }
 }

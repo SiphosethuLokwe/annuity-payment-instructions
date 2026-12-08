@@ -8,4 +8,7 @@ internal static class PaymentServiceRoutes
 
     /// <summary>GET here to look up one payment by reference. The reference is URL-escaped.</summary>
     public static string Payment(string reference) => $"payments/{Uri.EscapeDataString(reference)}";
+
+    /// <summary>POST here to cancel one payment by reference. The reference is URL-escaped.</summary>
+    public static string Cancel(string reference) => $"payments/{Uri.EscapeDataString(reference)}/cancel";
 }

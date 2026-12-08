@@ -2,7 +2,7 @@ using PaymentInstructions.Domain.Models;
 
 namespace PaymentInstructions.Domain.Interfaces;
 
-/// <summary>The two calls we make to the external Payment Service: send a payment, and ask what happened to one.</summary>
+/// <summary>The calls we make to the external Payment Service: send a payment, ask what happened to one, and cancel one.</summary>
 /// <remarks>
 /// Implemented by <c>PaymentServiceClient</c>, which adds the Keycloak token and turns every HTTP status code into
 /// one of a few outcomes, so the handlers decide on outcomes, not on raw status codes.
@@ -22,4 +22,14 @@ public interface IPaymentServiceClient
     /// so the HTTP pipeline retries it a couple of times on its own.
     /// </remarks>
     Task<StatusLookup> GetStatusAsync(string reference, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks <c>POST /payments/{reference}/cancel</c> to stop a payment the Payment Service accepted. Returns Cancelled,
+    /// Refused, NotFound or Inconclusive. Classifies instead of throwing.
+    /// </summary>
+    /// <remarks>
+    /// Called by <c>ReconcileInstructionsHandler</c> for CancelRequested instructions. A cancel is idempotent, so an
+    /// Inconclusive answer is followed by the same call later.
+    /// </remarks>
+    Task<CancelOutcome> CancelAsync(string reference, CancellationToken cancellationToken);
 }

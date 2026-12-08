@@ -11,6 +11,8 @@ internal sealed record PaymentEntry
     public required int RequestsReceived { get; init; }
     /// <summary>How many times the payment was carried out (0 or 1).</summary>
     public required int Executions { get; init; }
+    /// <summary>How many cancel requests reached this payment, retries and refused ones included.</summary>
+    public required int CancelRequests { get; init; }
 
     /// <summary>The entry for the first request with a new key: received once, not carried out yet.</summary>
     public static PaymentEntry FirstReceipt(string idempotencyKey, SubmitPaymentRequest request) => new()
@@ -19,6 +21,7 @@ internal sealed record PaymentEntry
         Request = request,
         RequestsReceived = 1,
         Executions = 0,
+        CancelRequests = 0,
     };
 
     /// <summary>
@@ -37,5 +40,21 @@ internal sealed record PaymentEntry
     {
         Result = result,
         Executions = Executions + 1,
+    };
+
+    /// <summary>A cancel request arrived for this payment; counts it.</summary>
+    public PaymentEntry CancelRequested() => this with { CancelRequests = CancelRequests + 1 };
+
+    /// <summary>
+    /// The payment was cancelled: the stored result becomes Cancelled, keeping its payment id. Throws if nothing was
+    /// carried out, which would be a bug.
+    /// </summary>
+    public PaymentEntry Cancelled() => this with
+    {
+        Result = (Result ?? throw new InvalidOperationException(
+            $"Payment for idempotency key '{IdempotencyKey}' was cancelled before it was carried out.")) with
+        {
+            Status = PaymentStatus.Cancelled,
+        },
     };
 }

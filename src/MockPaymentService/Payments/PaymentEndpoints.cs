@@ -9,20 +9,21 @@ using MockPaymentService.Security;
 namespace MockPaymentService.Payments;
 
 /// <summary>
-/// The two endpoints that stand in for the real Payment Service: submit a payment, and look up its status.
+/// The endpoints that stand in for the real Payment Service: submit a payment, look up its status, and cancel it.
 /// </summary>
 internal static class PaymentEndpoints
 {
     private const string LogCategory = "MockPaymentService.Payments";
 
     /// <summary>
-    /// <c>POST /payments</c> needs scope <c>payments.submit</c>; <c>GET /payments/{reference}</c> needs
-    /// <c>payments.read</c>. Without the scope the caller gets 403.
+    /// <c>POST /payments</c> and <c>POST /payments/{reference}/cancel</c> need scope <c>payments.submit</c>;
+    /// <c>GET /payments/{reference}</c> needs <c>payments.read</c>. Without the scope the caller gets 403.
     /// </summary>
     public static IEndpointRouteBuilder MapPaymentEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost(Routes.Payments, SubmitAsync).RequireAuthorization(AuthorizationPolicies.SubmitPayments);
         endpoints.MapGet(Routes.PaymentByReference, GetStatus).RequireAuthorization(AuthorizationPolicies.ReadPayments);
+        endpoints.MapPost(Routes.PaymentCancel, CancelAsync).RequireAuthorization(AuthorizationPolicies.SubmitPayments);
         return endpoints;
     }
 
@@ -79,7 +80,10 @@ internal static class PaymentEndpoints
         }
     }
 
-    /// <summary>200 if the payment succeeded; 422 with the reason code if it was rejected.</summary>
+    /// <summary>
+    /// 200 if the payment succeeded; 422 otherwise: rejected (with the reason code), or cancelled since (a resend
+    /// after a cancel replays the Cancelled result).
+    /// </summary>
     private static Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, ProblemHttpResult, ValidationProblem> FromResult(
         PaymentResult result)
     {
@@ -91,7 +95,8 @@ internal static class PaymentEndpoints
 
     /// <summary>
     /// <c>GET /payments/{reference}</c>: what happened to a payment. 503 if a StatusUnavailable behaviour is
-    /// queued; 404 if no payment was ever carried out for this reference; otherwise 200 with Succeeded or Failed.
+    /// queued; 404 if no payment was ever carried out for this reference; otherwise 200 with Succeeded, Failed or
+    /// Cancelled.
     /// </summary>
     /// <remarks>
     /// Our reconciliation job calls this after a timeout. The 404 is what tells it a resend is safe: a request that
@@ -122,5 +127,82 @@ internal static class PaymentEndpoints
         }
 
         return TypedResults.Ok(PaymentStatusResponse.From(result));
+    }
+
+    /// <summary>
+    /// <c>POST /payments/{reference}/cancel</c>: cancels a succeeded payment so our service can replace it with a
+    /// corrected one. 503 if a CancelUnavailable behaviour is queued; 404 if no payment was ever carried out for this
+    /// reference; otherwise decided under the key's lock by <see cref="CancelUnderLock"/>.
+    /// </summary>
+    /// <remarks>
+    /// Takes the same per-key lock as submissions, so a cancel and a resend of the same key can't interleave.
+    /// </remarks>
+    private static async Task<Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, NotFound, ProblemHttpResult>> CancelAsync(
+        string reference,
+        PaymentLedger ledger,
+        BehaviourQueue behaviours,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        ILogger logger = loggerFactory.CreateLogger(LogCategory);
+        logger.LogInformation("Payment cancel requested for {Reference}", reference);
+
+        BehaviourMode mode = behaviours.NextCancelMode();
+        if (mode == BehaviourMode.CancelUnavailable)
+        {
+            logger.LogInformation("Simulating cancel outage for {Reference}", reference);
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "Payment cancellation is temporarily unavailable.");
+        }
+
+        string? idempotencyKey = ledger.FindKeyByReference(reference);
+        if (idempotencyKey is null)
+        {
+            logger.LogInformation("Cancel for {Reference} answered with NotFound: no payment received", reference);
+            return TypedResults.NotFound();
+        }
+
+        using IDisposable keyLock = await ledger.LockAsync(idempotencyKey, cancellationToken);
+        return CancelUnderLock(reference, idempotencyKey, mode, ledger, logger);
+    }
+
+    /// <summary>
+    /// The cancel decision, made while holding the key's lock: a succeeded payment is cancelled (200) unless a
+    /// CancelRefused behaviour was taken (422 <c>CANCEL_NOT_ALLOWED</c>); an already cancelled one answers 200 again;
+    /// a rejected one gets 422 <c>PAYMENT_NOT_ACTIVE</c>.
+    /// </summary>
+    private static Results<Ok<SubmitPaymentResponse>, UnprocessableEntity<SubmitPaymentResponse>, NotFound, ProblemHttpResult> CancelUnderLock(
+        string reference,
+        string idempotencyKey,
+        BehaviourMode mode,
+        PaymentLedger ledger,
+        ILogger logger)
+    {
+        PaymentResult? result = ledger.RecordCancelRequest(idempotencyKey)?.Result;
+        if (result is null)
+        {
+            logger.LogInformation("Cancel for {Reference} answered with NotFound: payment cleared", reference);
+            return TypedResults.NotFound();
+        }
+
+        switch (result.Status)
+        {
+            case PaymentStatus.Cancelled:
+                logger.LogInformation("Cancel for {Reference} answered with Cancelled: already cancelled", reference);
+                return TypedResults.Ok(SubmitPaymentResponse.From(result));
+            case PaymentStatus.Rejected:
+                logger.LogInformation("Cancel for {Reference} refused with {ReasonCode}", reference, ReasonCodes.PaymentNotActive);
+                return TypedResults.UnprocessableEntity(SubmitPaymentResponse.CancelRefused(result, ReasonCodes.PaymentNotActive));
+            case PaymentStatus.Succeeded when mode == BehaviourMode.CancelRefused:
+                logger.LogInformation("Cancel for {Reference} refused with {ReasonCode}", reference, ReasonCodes.CancelNotAllowed);
+                return TypedResults.UnprocessableEntity(SubmitPaymentResponse.CancelRefused(result, ReasonCodes.CancelNotAllowed));
+            case PaymentStatus.Succeeded:
+                PaymentResult cancelled = ledger.RecordCancellation(idempotencyKey);
+                logger.LogInformation("Cancel for {Reference} answered with Cancelled: payment {PaymentId} cancelled", reference, cancelled.PaymentId);
+                return TypedResults.Ok(SubmitPaymentResponse.From(cancelled));
+            default:
+                throw new InvalidOperationException($"Unhandled payment status {result.Status}.");
+        }
     }
 }

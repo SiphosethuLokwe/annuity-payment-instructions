@@ -89,6 +89,8 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
   <li><a href="#payloads">What every message looks like</a></li>
   <li><a href="#review-changes">What the review changed, and why</a></li>
   <li><a href="#status-codes">HTTP status codes, one by one</a></li>
+  <li><a href="#corrections">Corrections: changing an instruction after it was created</a></li>
+  <li><a href="#interview-prep">In-person interview: the Hello Interview order</a></li>
 </ol>
 </nav>
 
@@ -313,6 +315,7 @@ footer { color: var(--muted); font-size: 0.85rem; margin-top: 48px; }
 <tr><td>&ndash;</td><td>Payment Service slow for a whole batch of 20</td><td>Each call waits up to 5 s, so the 7th would wait 30 s. Each lease is renewed just before its own call, so none runs out while it waits its turn, and reconciliation never grabs one that is about to be sent.</td><td class="ok">Each sent once, by one worker</td></tr>
 <tr><td>&ndash;</td><td>A proxy answers 504 (or the service 500) after the payment went through</td><td>Treated like a timeout: Unknown &rarr; reconciliation asks &rarr; "paid".</td><td class="ok">Succeeded, paid once</td></tr>
 <tr><td>&ndash;</td><td>An operator resolves a ManualReview</td><td><code>scripts/review.sh</code> &rarr; Resend, MarkSucceeded or Cancel, with a reason, audited with the operator as actor.</td><td>Pending, Succeeded or Cancelled</td></tr>
+<tr><td>&ndash;</td><td>The amount was wrong (a correction)</td><td><code>scripts/cancel.sh</code> while it is Pending, then a corrected activation with a new eventId. See section 18.</td><td>Cancelled, plus a new instruction</td></tr>
 </table></div>
 
 <!-- ============================================================ -->
@@ -1466,6 +1469,235 @@ GET /admin/payments
 <tr><td class="bad"><b>502 / 503 / 504</b></td><td>The gateway couldn't reach the service, or the service didn't answer in time.</td><td>Gateway</td></tr>
 </table></div>
 <p>The service never accepts a payment instruction over HTTP: activations arrive on Kafka, so there is no POST that creates one and no "201 Created" in our own API.</p>
+
+<!-- ============================================================ -->
+<h2 id="corrections">18. Corrections: changing an instruction after it was created</h2>
+<p>An example: the annuity team activated ANN-100245 for R18,500, and then found it should be R19,000. How does the service correct it, including after the Payment Service has already accepted the instruction?</p>
+
+<div class="note"><b>The rule:</b> an instruction is never edited. A correction is <b>cancel, then create</b>: the old instruction ends as Cancelled, and a new activation creates a new instruction with a new reference. <b>Two instructions are never live for the same annuity at the same time:</b> the new one is only created once the old one is confirmed cancelled, at the Payment Service too.</div>
+
+<h3>Why not just change the amount?</h3>
+<ul>
+<li><b>The reference is tied to the amount.</b> <code>P-12345</code> is the idempotency key, and the Payment Service remembers the body it first received with that key. Sending P-12345 again with a different amount gets "key reused with a different body" (422). Even if it didn't, nobody could tell which amount was paid.</li>
+<li><b>The audit trail must show what was sent.</b> If the amount were overwritten, the history would no longer match what the Payment Service received. A cancelled instruction plus a new one shows both, with who made the change and why.</li>
+<li><b>The hard cases are the ones already sent.</b> An edit would have to answer "what if it's being paid right now?" Cancel-then-create answers it by refusing until it knows, and by getting the Payment Service to confirm the cancel.</li>
+</ul>
+
+<h3>What happens if the annuity team just sends a second activation?</h3>
+<p>On its own, a second <code>annuities.activated.v1</code> for the same annuity (a new <code>eventId</code>, R19,000) does <b>not</b> create a second instruction. The database allows only one live instruction per annuity (<code>UX_PaymentInstruction_ActivePerAnnuity</code>; Failed and Cancelled don't count). Without a cancel, which message wins depends on timing:</p>
+<div class="table-wrap"><table>
+<tr><th>When</th><th>What happens</th><th>Result</th></tr>
+<tr><td>Normally</td><td>The creator takes inbox rows in order (<code>ORDER BY NextAttemptAtUtc, Id</code>), so the original R18,500 is created first. The correction finds a live instruction.</td><td class="bad">Correction rejected: ActiveInstructionExists. The wrong amount stays.</td></tr>
+<tr><td>The original is waiting on an eligibility retry</td><td>The correction has an earlier <code>NextAttemptAtUtc</code>, so it's created first. When the original is retried, it finds a live instruction.</td><td class="warn">Correction wins, but only by timing.</td></tr>
+<tr><td>Two creators at the same moment</td><td>Both pass the "already live?" check; the unique index refuses the second save.</td><td>One instruction; the other message is rejected.</td></tr>
+<tr><td><b>The live one is being cancelled</b> (CancelRequested)</td><td>The creator sees a correction in progress. It doesn't reject; it keeps the message and tries again with backoff (<code>CANCEL_IN_PROGRESS</code>).</td><td class="ok">Created as soon as the cancel is confirmed.</td></tr>
+</table></div>
+<p>So the service never pays twice, but a second activation on its own is not a correction. The service can't tell a correction from a duplicate, which is why a correction starts with an explicit cancel.</p>
+
+<h3>How a correction works</h3>
+<p><b>Before it was sent</b> (Pending, or ManualReview where a person has checked):</p>
+<div class="flow">
+  <div class="step"><b>1. Cancel</b><code>scripts/cancel.sh P-12345 "Amount corrected"</code> &rarr; <b>200</b></div><span class="arrow">&rarr;</span>
+  <div class="step"><b>2. Cancelled</b>at once: nothing is live at the Payment Service</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>3. Corrected activation</b>new <code>eventId</code>, R19,000</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>4. New instruction</b><code>P-12346</code>, sent as usual</div>
+</div>
+<p><b>After the Payment Service accepted it</b> (Succeeded):</p>
+<div class="flow">
+  <div class="step"><b>1. Cancel</b>same call &rarr; <b>202</b>, status <b>CancelRequested</b>. The annuity is still held</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>2. Reconciler</b><code>POST /payments/P-12345/cancel</code></div><span class="arrow">&rarr;</span>
+  <div class="step"><b>3. Confirmed</b>&rarr; <b>Cancelled</b>; the annuity is free</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>4. Corrected activation</b>waited in the inbox, or arrives now &rarr; <code>P-12346</code></div>
+</div>
+<p>The operator call is <code>POST /api/v1/payment-instructions/{id}/cancel</code> with <code>{ "reason": "..." }</code>, through the gateway, with the same scope as the review call (<code>payment-instructions.review</code>, held only by the <code>operations-console</code> client). Every step writes an audit row and a status event, so consumers see P-12345 go Succeeded &rarr; CancelRequested &rarr; Cancelled, then P-12346 appear as Pending.</p>
+
+<h3>The cancel call to the Payment Service</h3>
+<p>The reconciler already handles "find out what the Payment Service did". It now also claims CancelRequested rows (the same <code>UPDLOCK, READPAST</code> claim) and sends the cancel. The difference from a payment: <b>a cancel is idempotent</b>. Cancelling twice leaves it cancelled, so an unclear answer is simply sent again; there's no "unknown, ask first" step.</p>
+<div class="table-wrap"><table>
+<tr><th>Payment Service answers</th><th>Meaning</th><th>We do</th></tr>
+<tr><td class="ok"><code>200</code> <code>"status":"Cancelled"</code></td><td>Cancelled (also if it already was)</td><td class="ok"><b>Cancelled</b>; the annuity is free</td></tr>
+<tr><td class="warn"><code>422</code> / <code>409</code> with a reason, e.g. <code>CANCEL_NOT_ALLOWED</code></td><td>It answered and said no, for example because the payment run has started</td><td class="warn">Back to <b>Succeeded</b>. It is still live there, so it keeps the annuity. The reason is on the audit row and in <code>LastErrorCode</code></td></tr>
+<tr><td class="bad"><code>404</code></td><td>It has no payment under a reference we hold as Succeeded, which contradicts our records</td><td class="bad"><b>ManualReview</b>: a person looks, the system doesn't guess</td></tr>
+<tr><td class="warn">Timeout, <code>5xx</code>, <code>401</code>/<code>429</code>, no token, circuit open, or a 200 that doesn't say Cancelled</td><td>No clear answer</td><td class="warn">Stays <b>CancelRequested</b>. The attempt is recorded in <code>PaymentInstructionStatusCheck</code> and the cancel is sent again with backoff. After 10 attempts, <b>ManualReview</b></td></tr>
+</table></div>
+<p>Try it with the mock: <code>scripts/mock-behaviour.sh cancel-unavailable 2</code> (two 503s, then it works) or <code>cancel-refused 1</code> (back to Succeeded).</p>
+
+<h3>What can be cancelled, and why</h3>
+<div class="table-wrap"><table>
+<tr><th>Status</th><th>Cancel?</th><th>What happens, and why</th></tr>
+<tr><td>Pending</td><td class="ok">Yes, 200</td><td>Cancelled at once. It wasn't sent, or the Payment Service told us it wasn't processed (503, 429, 408, 401/403) or never received (404 on the status check).</td></tr>
+<tr><td>ManualReview</td><td class="ok">Yes, 200</td><td>Cancelled at once: a person is deciding and has checked. (The review call's <code>Cancel</code> does the same.)</td></tr>
+<tr><td>Succeeded</td><td class="ok">Yes, 202</td><td><b>CancelRequested</b>: the Payment Service must cancel it first. The annuity stays held until it confirms.</td></tr>
+<tr><td>Submitting</td><td class="bad">No, 409</td><td>The call may be in flight. Wait until it settles.</td></tr>
+<tr><td>Unknown</td><td class="bad">No, 409</td><td>It may have been paid (the P-12345 case). Wait for reconciliation, then cancel the Succeeded instruction.</td></tr>
+<tr><td>CancelRequested</td><td class="bad">No, 409</td><td>Already being cancelled.</td></tr>
+<tr><td>Failed, Cancelled</td><td class="bad">No, 409</td><td>Final. They don't hold the annuity, so a corrected activation creates a new instruction straight away.</td></tr>
+</table></div>
+
+<h3>Race conditions</h3>
+<ul>
+<li><b>Cancel at the moment the submitter picks it up.</b> The operator loads P-12345 while it's Pending. A second later the submitter claims it (Submitting) and commits. The operator's save then fails on the row version: <b>409 "changed meanwhile"</b>. The send goes ahead, and the operator reads the instruction again. If the cancel commits first, the submitter only claims Pending rows, so it never sends it.</li>
+<li><b>The corrected activation arrives before the cancel is confirmed.</b> The creator sees CancelRequested and waits (backoff 10 s, 20 s, 40 s and so on), so nothing is created while the old instruction may still pay. If the cancel takes longer than the inbox's 5 attempts, the message ends up inbox <b>Failed</b> with the alert, and is re-sent once the cancel is done.</li>
+<li><b>The cancel is refused after the correction was sent.</b> The old instruction goes back to Succeeded and keeps the annuity, so the waiting correction is eventually rejected (ActiveInstructionExists), with a rejection event to the annuity system. The amount was not changed, and everyone is told so.</li>
+</ul>
+
+<h3>What's simplified</h3>
+<ul>
+<li>The cancel call is an <b>assumption about the provider</b> (like A1): <code>POST /payments/{reference}/cancel</code>, idempotent, and the status lookup shows Cancelled afterwards. The mock implements it. A real provider may call it something else or not offer it; then CancelRequested would be resolved by a person, as ManualReview is today.</li>
+<li>A cancel stops <b>future</b> payments. A month already paid at the old amount is a refund or top-up question for finance; it's outside this service.</li>
+<li>The correction still needs the annuity system to send a new activation. An <code>annuities.amended.v1</code> event could do cancel-then-create in one step.</li>
+</ul>
+
+<h3>Questions you may be asked</h3>
+<details><summary>How do you make sure two instructions never pay the same annuity?</summary><p>The filtered unique index allows one live instruction per annuity, and CancelRequested counts as live. The old instruction only stops counting when the Payment Service confirms the cancel, and the corrected activation waits for that instead of being rejected.</p></details>
+<details><summary>Why is retrying the cancel safe when retrying a payment isn't?</summary><p>Cancelling twice has the same effect as cancelling once; paying twice doesn't. So an unclear cancel answer is just sent again, while an unclear payment answer is checked first.</p></details>
+<details><summary>Why a new reference instead of reusing P-12345?</summary><p>The reference is the idempotency key, and the Payment Service binds it to the first body it saw. A new amount needs a new key; otherwise the Payment Service rejects it, or worse, treats it as already done.</p></details>
+<details><summary>Why not an <code>annuities.amended.v1</code> event instead of an operator call?</summary><p>That's the better long-term shape: the annuity system knows when a value changed, so it should say so. I built the operator call first because it reuses the review security and audit, and the cancel flow behind it is the same either way.</p></details>
+<details><summary>Where is it in the code?</summary><p><code>PaymentInstruction.Cancel</code>, <code>MarkCancelledByPaymentService</code>, <code>MarkCancelRefusedByPaymentService</code> and <code>MarkCancelInconclusive</code> (the rules); <code>CancelInstructionHandler</code> and <code>CancelInstructionEndpoints</code> (the operator call, 200, 202 or 409); <code>ReconcileInstructionsHandler.CancelWithPaymentServiceAsync</code> (the cancel call); <code>PaymentServiceClient.CancelAsync</code> (classifying the answer); <code>CreateInstructionFromInboxHandler</code> (waiting with <code>CANCEL_IN_PROGRESS</code>); migration <code>AddCancelRequestedStatus</code>. Metrics: <code>cancellations_total{outcome}</code>, and <code>reconciliations_total{outcome=cancel_confirmed|cancel_refused|cancel_not_found}</code>.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="interview-prep">19. In-person interview: the case study in the Hello Interview order</h2>
+<p>The same design, told in the order of the Hello Interview system design framework: requirements, core entities, API, data flow, high-level design, deep dives. Section 14 is the run sheet for the demo. This section is the story you tell before it, and the questions they will push on after.</p>
+
+<div class="note"><b>Open with one line, before drawing anything:</b> "A timeout is not a failure. It means <i>unknown</i>, and we find out what happened before doing anything else."</div>
+
+<div class="flow">
+  <div class="step"><b>1. Requirements</b>2 min</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>2. Core entities</b>1 min</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>3. API</b>2 min</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>4. Data flow</b>1 min</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>5. High-level design</b>4 min</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>6. Deep dives</b>the rest</div>
+</div>
+
+<h3>1. Requirements</h3>
+<p><b>Functional</b>, in the brief's words:</p>
+<ol>
+<li>When an annuity is activated, create a payment instruction.</li>
+<li>Validate it, and check that the annuity is eligible.</li>
+<li>Persist it.</li>
+<li>Submit it to the Payment Service.</li>
+<li>Track its status.</li>
+<li>Handle failures and timeouts.</li>
+<li>Make the status visible to consuming systems.</li>
+</ol>
+<p><b>Non-functional.</b> Say these out loud, because every later choice comes from them:</p>
+<ul>
+<li><b>Correctness beats throughput.</b> This is money. The brief names four risks: duplicate payment, lost payment, inconsistent state and endless retries.</li>
+<li><b>Durability.</b> Once an activation is accepted, it can't be lost.</li>
+<li><b>Auditability.</b> Every transition records who, what, when and why.</li>
+<li><b>Security and POPIA.</b> No client data in logs, and least-privilege access everywhere.</li>
+<li><b>Observability.</b> Someone on call at 02:00 can diagnose a problem from references alone.</li>
+</ul>
+<p><b>Scale, in one line, then move on:</b> "Activations are thousands a day, not per second. So this is a correctness problem, not a throughput problem. That's why SQL Server with row locks is enough, and I'll show where it breaks at 10x."</p>
+
+<h3>2. Core entities</h3>
+<div class="table-wrap"><table>
+<tr><th>Entity</th><th>One line</th></tr>
+<tr><td><code>InboxMessage</code></td><td>The activation as received, saved before the Kafka offset is stored</td></tr>
+<tr><td><code>RejectedInboxMessage</code></td><td>The dead-letter table: invalid or ineligible activations, with the reason</td></tr>
+<tr><td><code>PaymentInstruction</code></td><td>The aggregate: status, the reference <code>P-12345</code>, attempts, lease and <code>RowVersion</code></td></tr>
+<tr><td><code>PaymentInstructionAudit</code></td><td>Append-only history of every transition</td></tr>
+<tr><td><code>PaymentInstructionStatusCheck</code></td><td>Every inconclusive status check. These change no status, so they have no audit row</td></tr>
+<tr><td><code>OutboxMessage</code></td><td>Status events waiting for Kafka, written in the same transaction as the status change</td></tr>
+</table></div>
+
+<h3>3. API and system interface</h3>
+<div class="table-wrap"><table>
+<tr><th>Direction</th><th>Interface</th><th>The point to make</th></tr>
+<tr><td>In</td><td>Kafka <code>annuities.activated.v1</code>, keyed by <code>annuityId</code></td><td>There's deliberately no POST, so there's one way in. "Once an annuity has been activated" is an event.</td></tr>
+<tr><td>Out</td><td><code>payment-instruction-status.v1</code> (compacted)</td><td>Push. Compaction keeps at least the latest status per instruction, and <code>statusVersion</code> lets a consumer discard old events.</td></tr>
+<tr><td>Out</td><td><code>payment-instruction-rejections.v1</code></td><td>Tells the activation system why an activation didn't become an instruction.</td></tr>
+<tr><td>Pull</td><td><code>GET /api/v1/payment-instructions/{id}</code>, <code>?annuityId=</code>, <code>/{id}/history</code></td><td>Through the YARP gateway, with a JWT that has scope <code>payment-instructions.read</code>.</td></tr>
+<tr><td>Ops</td><td><code>POST /{id}/review</code></td><td>Resend, MarkSucceeded or Cancel from ManualReview (scope <code>payment-instructions.review</code>).</td></tr>
+<tr><td>Outgoing</td><td><code>POST /payments</code> with <code>Idempotency-Key: P-12345</code>; <code>GET /payments/{reference}</code></td><td>Both rest on <b>assumption A1</b>. Name it explicitly.</td></tr>
+</table></div>
+
+<h3>4. Data flow</h3>
+<div class="flow">
+  <div class="step"><b>Consume</b>inbox before offset</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>Create</b>validate, eligibility, one transaction</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>Submit</b>claim, lease, then call</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>Reconcile</b>ask, never guess</div><span class="arrow">&rarr;</span>
+  <div class="step"><b>Publish</b>outbox, in order</div>
+</div>
+
+<h3>5. High-level design: what to draw</h3>
+<p>Practise drawing this from memory in about a minute, then walk it once, ticking off each functional requirement as you reach it.</p>
+<pre>Kafka in ─▶ [Consumer] ─▶ Inbox ─▶ [Creator] ─▶ Instruction ─▶ [Submitter] ─POST─▶ Payment Service
+                                     │ eligibility                │ Unknown        ▲
+                                     ▼                            ▼                │ GET status
+                              Rejected table              [Reconciler] ────────────┘
+         Instruction + Audit + Outbox written in ONE transaction
+         Outbox ─▶ [Publisher] ─▶ Kafka status topic (compacted) ─▶ consumers
+         Consumers ─▶ Gateway (token) ─▶ Status API</pre>
+<div class="states"><span>Pending</span><span>&rarr; Submitting</span><span>&rarr; Succeeded | Failed | Pending | Unknown | ManualReview</span></div>
+<div class="states"><span>Unknown</span><span>&rarr; Succeeded | Failed | Pending (never received) | ManualReview</span></div>
+
+<h3>6. Deep dives, in priority order</h3>
+<p>Lead with the first. The section in brackets has the detail.</p>
+<details open><summary>1. P-12345: processed, but our call timed out (sections 5 and 14)</summary>
+<p>The instruction was committed as Pending before any call. It's claimed as Submitting with a 30 s lease, and that's committed too. Then the POST goes out with the idempotency key. On a timeout it becomes Unknown and is <b>not resent</b>. The reconciler asks with a GET, hears Succeeded and records Succeeded. If the answer is "never received", it's resent with the <b>same reference</b>, so the Payment Service dedupes it.</p>
+<p>The proof is <code>P12345_ProcessedButTimedOut_IsCheckedNotResentAndEndsSucceededWithExactlyOnePayment</code>, where the mock records one execution.</p></details>
+<details><summary>2. Two workers, one instruction (section 8)</summary>
+<p>Claims use <code>UPDLOCK, READPAST</code>. The lease covers the slow HTTP call, and it's renewed just before each send. <code>RowVersion</code> makes a stale save fail, so a row the reconciler has taken is never sent.</p></details>
+<details><summary>3. Status, audit and event can't disagree (section 10)</summary>
+<p>One <code>SaveChanges</code> writes all three. The outbox publisher holds <code>sp_getapplock</code>, so only one replica publishes, and events for one instruction can't overtake each other.</p></details>
+<details><summary>4. Retries without endless retries (sections 7 and 17)</summary>
+<ul>
+<li>2xx means Succeeded.</li>
+<li>A 4xx business rejection means Failed.</li>
+<li>503, 429, 408 and 401/403 mean the request wasn't processed, so the instruction goes back to Pending with backoff.</li>
+<li>A timeout, 500, 502, 504, 409 or an unreadable answer means Unknown.</li>
+</ul>
+<p>There's no in-process retry on POST. Backoff is <code>min(2^n × 10 s, 15 min)</code> plus jitter. After 5 submissions or 10 status checks, the instruction goes to ManualReview and an alert fires.</p></details>
+<details><summary>5. 02:00: what the on-call engineer sees</summary>
+<p>Everything is identified by reference: P-12345, ANN-100245, the event id and the trace id. One trace id runs from activation to final status, because <code>traceparent</code> is kept on the rows and carried on the events. There are 8 alert rules, and each one is tested with <code>promtool</code>.</p></details>
+<details><summary>6. Security</summary>
+<ul>
+<li><b>Identity:</b> Keycloak client credentials. The gateway validates the token, and the service validates it again.</li>
+<li><b>Secrets:</b> Vault, with one token and policy per application.</li>
+<li><b>Kafka:</b> SASL with ACLs. Only the activation system can publish activations.</li>
+<li><b>Database:</b> the app login can only read and write data. Migrations run under a separate login.</li>
+</ul></details>
+<details><summary>7. Ten times the load, in order</summary>
+<ol>
+<li>Move the workers into their own deployment and scale them out. The claims already allow it.</li>
+<li>Add partitions. Order only matters per annuity.</li>
+<li>Partition the inbox and outbox monthly, and add a read replica for the API.</li>
+<li>Use webhooks instead of polling, and keep reconciliation as the safety net.</li>
+<li>Cache eligibility.</li>
+</ol></details>
+<details><summary>8. Corrections: the amount was wrong (section 18)</summary>
+<p>An instruction is never edited: <code>P-12345</code> is the idempotency key, and the Payment Service binds it to the first amount. A correction is <b>cancel, then create</b>. Pending or ManualReview are cancelled at once (200). Succeeded becomes <b>CancelRequested</b> (202), and the reconciler calls <code>POST /payments/P-12345/cancel</code>: confirmed means Cancelled, refused means back to Succeeded, no clear answer means send it again (a cancel is idempotent, a payment isn't). CancelRequested still holds the annuity, and the corrected activation waits for the confirmation instead of being rejected, so <b>two instructions never pay the same annuity</b>. Submitting and Unknown get 409: they may have been paid, so wait until they settle.</p></details>
+
+<h3>The questions they will push on</h3>
+<p>Answer in two sentences, then stop and let them ask more. Section 13 has the long versions.</p>
+<div class="table-wrap"><table>
+<tr><th>Question</th><th>Short answer</th></tr>
+<tr><td>Why not just retry the POST?</td><td>A retried POST turns "unknown" into "maybe paid twice". The idempotency key is the provider's safety net. The status check is ours.</td></tr>
+<tr><td>What if the Payment Service has no idempotency key or status lookup?</td><td>Unknown instructions are held, never resent, and settled against its settlement report, by a person if needed. The design still never guesses.</td></tr>
+<tr><td>Why an inbox when Kafka already has the message?</td><td>The inbox is our durable record and our dedupe key, so it must outlive the topic. Its retention is longer than the topic's.</td></tr>
+<tr><td>Why not Kafka exactly-once?</td><td>Exactly-once covers Kafka to Kafka. The side effect here is an HTTP call to a payment system, and no Kafka transaction covers that. Idempotency plus reconciliation does.</td></tr>
+<tr><td>Why an outbox instead of publishing after commit?</td><td>If it crashes between commit and publish, the event is lost. If it publishes first and crashes before the commit, consumers see a status that never happened.</td></tr>
+<tr><td>Why not CDC or Debezium?</td><td>CDC is valid at scale. For this the outbox table is simpler to run and reason about, and moving to CDC later wouldn't change the schema.</td></tr>
+<tr><td>Why hosted services, not Hangfire?</td><td>Four polling loops with database claims need no scheduler, dashboard or extra schema. Hangfire's own retries would also fight the state machine.</td></tr>
+<tr><td>Why the reference as the key, not the annuity id?</td><td>The key identifies this instruction. A later replacement instruction for the same annuity must not be deduped against the old one.</td></tr>
+<tr><td>Why .NET, not Java?</td><td>It's what I run in production, so I can defend every line. <code>architecture.md</code> §13 maps each part to Spring.</td></tr>
+<tr><td>How did you use AI?</td><td>Claude Code was a pair programmer, and I made the design calls, often by correcting its first proposal. A <i>separate</i> review session then found 7 bugs at seams that no single test covered, and I had each one fixed test-first. The lesson: the agent that writes the code trusts its own comments, so review has to be a separate pass.</td></tr>
+<tr><td>How do you correct a wrong amount?</td><td>Cancel, then create, with a new reference, because the old key is bound to the old amount. If the Payment Service already has it, we ask it to cancel and wait for the confirmation before the new instruction is created, so the annuity is never paid by two instructions.</td></tr>
+<tr><td>What's the weakest part?</td><td>Pick one and own it. Eligibility is checked only when the instruction is created, so an annuity suspended before submission still gets submitted. The fix is to check again in the submitter.</td></tr>
+</table></div>
+<p><b>Debt to mention before they find it:</b></p>
+<ul>
+<li>No CI pipeline.</li>
+<li>The workers poll every second.</li>
+<li>The provider cancel call (<code>POST /payments/{ref}/cancel</code>) is an assumption, like A1; the mock implements it.</li>
+<li><code>paymentDay</code> is limited to 1–28 instead of following a business-day rule.</li>
+<li>Kafka runs SASL_PLAINTEXT locally.</li>
+</ul>
+
+<div class="note"><b>Which branch to show:</b> <code>origin/main</code> (1f900c1) is the version submitted on 30 November. The review fixes from 1 December (section 16) are on <code>origin/development</code>, not on main. If they cloned main, say so up front: "after submitting, I had it reviewed and fixed 7 issues. That's on the development branch." The cancel endpoint is in PR #3, not merged yet. Don't mention Grafana: it isn't in compose, so it can't be shown.</div>
 
 <footer>Payment instruction service: how it works. Matches the code on <code>feature/review-hardening</code> (the review fixes of 1 December 2026; see section 16; every status code is in section 17).</footer>
 </main>

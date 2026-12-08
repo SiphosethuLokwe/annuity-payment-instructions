@@ -9,8 +9,8 @@ namespace MockPaymentService.Tests.Behaviour;
 /// misbehave on purpose.
 /// </summary>
 /// <remarks>
-/// Behaviours (reject, unavailable, slow, process-then-timeout, status-unavailable) are queued and used one per
-/// request, first in first out; with an empty queue every request succeeds.
+/// Behaviours (reject, unavailable, slow, process-then-timeout, status-unavailable, cancel-unavailable,
+/// cancel-refused) are queued and used one per request, first in first out; with an empty queue every request succeeds.
 /// </remarks>
 public sealed class AdminEndpointsTests : IDisposable
 {
@@ -136,6 +136,24 @@ public sealed class AdminEndpointsTests : IDisposable
         Assert.StartsWith("PAY-", (string?)payment["paymentId"], StringComparison.Ordinal);
         Assert.Equal("Succeeded", (string?)payment["status"]);
         Assert.Equal(1, (int?)payment["requestsReceived"]);
+        Assert.Equal(1, (int?)payment["executions"]);
+    }
+
+    /// <summary>
+    /// The admin list shows a cancelled payment as Cancelled and counts every cancel request that reached it.
+    /// </summary>
+    [Fact]
+    public async Task ListPayments_CancelledPayment_ShowsCancelledStatusAndCancelRequests()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        using HttpResponseMessage first = await _client.CancelAsync("P-12345");
+        using HttpResponseMessage second = await _client.CancelAsync("P-12345");
+
+        System.Text.Json.Nodes.JsonObject? payment = await _client.FindAdminPaymentAsync("P-12345");
+
+        Assert.NotNull(payment);
+        Assert.Equal("Cancelled", (string?)payment["status"]);
+        Assert.Equal(2, (int?)payment["cancelRequests"]);
         Assert.Equal(1, (int?)payment["executions"]);
     }
 

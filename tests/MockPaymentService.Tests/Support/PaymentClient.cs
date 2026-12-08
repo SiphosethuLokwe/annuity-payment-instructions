@@ -69,6 +69,16 @@ internal sealed class PaymentClient(HttpClient httpClient)
     }
 
     /// <summary>
+    /// Asks the mock to cancel a payment, with a <c>payments.submit</c> token unless one is given.
+    /// </summary>
+    public Task<HttpResponseMessage> CancelAsync(string reference, string? token = null)
+    {
+        HttpRequestMessage request = new(HttpMethod.Post, $"/payments/{reference}/cancel");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token ?? TestTokens.Create(SubmitScope));
+        return httpClient.SendAsync(request);
+    }
+
+    /// <summary>
     /// Queues a failure mode (for example "unavailable") for the next <paramref name="count"/> requests.
     /// </summary>
     public async Task EnqueueAsync(string mode, int count = 1)

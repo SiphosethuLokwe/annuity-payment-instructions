@@ -20,7 +20,7 @@ namespace PaymentInstructions.Application.Thirdparty.PaymentApi.Clients;
 /// failure, so nothing is resent before the status has been checked.
 /// </summary>
 /// <remarks>
-/// Used by <c>SubmitDueInstructionsHandler</c> (POST) and <c>ReconcileInstructionsHandler</c> (GET). It never throws
+/// Used by <c>SubmitDueInstructionsHandler</c> (POST) and <c>ReconcileInstructionsHandler</c> (GET, and POST cancel). It never throws
 /// for a Payment Service problem: every result, including network errors, comes back as an outcome the handler
 /// turns into a status change. The <c>HttpClient</c> it gets already has the bearer token, retry (GET only),
 /// circuit breaker and timeout in its pipeline (<c>PaymentServiceRegistration</c>).
@@ -29,6 +29,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 {
     private const string SubmitOperation = "submit";
     private const string StatusOperation = "status";
+    private const string CancelOperation = "cancel";
 
     /// <summary>
     /// Sends <c>POST /payments</c> with the instruction's reference as the <c>Idempotency-Key</c>, and says what
@@ -87,6 +88,27 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
         LogOutcome(reference, StatusOperation, lookup.Kind.ToString(), lookup.Code);
         return lookup;
+    }
+
+    /// <summary>
+    /// Asks <c>POST /payments/{reference}/cancel</c> to stop a payment, and says: Cancelled, Refused, NotFound or
+    /// Inconclusive (try again later).
+    /// </summary>
+    /// <remarks>
+    /// Called by <c>ReconcileInstructionsHandler</c> for CancelRequested instructions. A cancel is idempotent
+    /// (cancelling twice leaves it cancelled), so unlike a payment, any unclear answer is simply sent again later.
+    /// </remarks>
+    public async Task<CancelOutcome> CancelAsync(string reference, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reference);
+        logger.LogDebug("POST /payments/{InstructionReference}/cancel", reference);
+
+        long started = Stopwatch.GetTimestamp();
+        CancelOutcome outcome = await SendCancelAsync(reference, cancellationToken);
+        metrics.RecordPaymentServiceCall(CancelOperation, outcome.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
+
+        LogOutcome(reference, CancelOperation, outcome.Kind.ToString(), outcome.Code);
+        return outcome;
     }
 
     /// <summary>
@@ -231,6 +253,72 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
     }
 
     /// <summary>
+    /// Sends the cancel and turns every exception into Inconclusive: whether or not it arrived, asking again is safe.
+    /// </summary>
+    private async Task<CancelOutcome> SendCancelAsync(string reference, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using HttpResponseMessage response = await http.PostAsync(PaymentServiceRoutes.Cancel(reference), content: null, cancellationToken);
+            return await ClassifyCancelAsync(response, cancellationToken);
+        }
+        catch (TokenAcquisitionException ex)
+        {
+            logger.LogWarning(ex, "No token for the Payment Service; cancel not sent");
+            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.TokenUnavailable);
+        }
+        catch (BrokenCircuitException)
+        {
+            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.CircuitOpen);
+        }
+        catch (TimeoutRejectedException)
+        {
+            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+        }
+        catch (HttpRequestException ex)
+        {
+            return Cancel(CancelOutcomeKind.Inconclusive, IsNotSent(ex) ? PaymentServiceOutcomeCodes.ConnectionRefused : PaymentServiceOutcomeCodes.ConnectionDropped);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+        }
+    }
+
+    /// <summary>
+    /// Turns the cancel's response into an outcome. Only a 2xx that says Cancelled counts as done: anything less is
+    /// not proof, so it is tried again.
+    /// </summary>
+    private static async Task<CancelOutcome> ClassifyCancelAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        HttpStatusCode status = response.StatusCode;
+
+        if (response.IsSuccessStatusCode)
+        {
+            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            return body?.Status == PaymentResponseStatuses.Cancelled
+                ? Cancel(CancelOutcomeKind.Cancelled, PaymentServiceOutcomeCodes.Ok)
+                : Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.UnreadableResponse);
+        }
+
+        // 404: nothing to cancel under this reference.
+        if (status == HttpStatusCode.NotFound)
+        {
+            return Cancel(CancelOutcomeKind.NotFound, PaymentServiceOutcomeCodes.NotFound);
+        }
+
+        // 409/422: it answered and said no (too late, or not live). Asking again would get the same answer.
+        if (status is HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
+        {
+            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            return Cancel(CancelOutcomeKind.Refused, body?.ReasonCode ?? PaymentServiceOutcomeCodes.Http(status));
+        }
+
+        // Anything else (401, 429, 5xx...) says nothing about the payment: try again later.
+        return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Http(status));
+    }
+
+    /// <summary>
     /// Turns the GET's response into Succeeded, Failed, NotFound or Inconclusive.
     /// </summary>
     private static async Task<StatusLookup> ClassifyStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -283,6 +371,9 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
     /// <summary>Shorthand for a status lookup result with no payment id.</summary>
     private static StatusLookup Lookup(StatusLookupKind kind, string code) => new() { Kind = kind, Code = code };
+
+    /// <summary>Shorthand for a cancel outcome.</summary>
+    private static CancelOutcome Cancel(CancelOutcomeKind kind, string code) => new() { Kind = kind, Code = code };
 
     /// <summary>One log line per Payment Service call with its outcome, searchable by the instruction reference.</summary>
     private void LogOutcome(string reference, string operation, string kind, string code) =>

@@ -136,7 +136,7 @@ The HTTP pipeline (Polly) has a 5 s attempt timeout and a circuit breaker, and *
 | Creation of a payment instruction | `CreateInstructionFromInboxHandler`, `PaymentInstruction.Create` | `CreateInstructionFromInboxHandlerTests`; `SameActivationConsumedTwice_CreatesOneInstruction` |
 | Validation | `Application.Validators` (FluentValidation): formats, amount > 0 with 2 decimals, frequency, day 1–28 | Validator tests; malformed and invalid messages end up in `RejectedInboxMessage` |
 | Persistence | `Infrastructure.Persistence`: EF Core 10, migrations, SQL Server | 49 integration tests on a real SQL Server container (Testcontainers) |
-| Interaction with a mock Payment Service | `Application.Thirdparty.PaymentApi` client; `src/MockPaymentService` with fault modes (`success`, `reject`, `unavailable`, `slow`, `process-then-timeout`, `status-unavailable`) | 46 mock tests; end-to-end tests against the real mock |
+| Interaction with a mock Payment Service | `Application.Thirdparty.PaymentApi` client; `src/MockPaymentService` with fault modes (`success`, `reject`, `unavailable`, `slow`, `process-then-timeout`, `status-unavailable`, `cancel-unavailable`, `cancel-refused`), and a cancel endpoint | 46 mock tests; end-to-end tests against the real mock |
 | Payment status handling | The state machine in `Domain.Entities/PaymentInstruction.cs`; `SubmitDueInstructionsHandler`, `ReconcileInstructionsHandler` | Unit tests on every transition |
 | Failure handling | Outcome classification, backoff, limits, lease, circuit breaker | `PaymentServiceAlwaysUnavailable_StopsAtTheLimitInManualReview`, `ReconcileDueAsync_SubmittingWithExpiredLease_TreatsItAsUnknownAndChecks` |
 | Automated tests | `tests/` mirrors `src/` | `dotnet test`: 391 passing |
@@ -221,7 +221,7 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 - **No CI pipeline.** The tests run locally; the integration suite takes about 9 minutes.
 - **Polling.** Each worker queries the database every second whether or not there's work. The filtered indexes keep this cheap, but it's load that grows with replicas.
 - **Eligibility is checked only when the instruction is created,** not again before each submission. An annuity suspended between creation and submission would still be submitted.
-- **No amend or cancel flow** (assumption A3). Changing bank details means cancelling and creating a new instruction, and that isn't built.
+- **No amendments** (assumption A3). A correction is cancel (`POST /{id}/cancel`) and then a new activation. A Succeeded instruction is cancelled at the Payment Service first; that cancel call is an assumption about the provider, like A1.
 - **`paymentDay` is limited to 1–28** instead of a proper business-day rule.
 - **The status gauge** counts rows on a timer. That's fine now; at volume it should come from a summary table or the events.
 - **Local Kafka shortcuts:** `SASL_PLAINTEXT`, and an anonymous super user on the controller listener, which isn't published.
@@ -241,7 +241,7 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 |---|---|
 | A1 | The Payment Service accepts an idempotency key and offers a status lookup by our reference. The mock implements both. |
 | A2 | An instruction is a **standing instruction** for an annuity. Executing each month's payment is the Payment Service's job. |
-| A3 | At most one active instruction per annuity; changes mean cancel-and-create. |
+| A3 | At most one active instruction per annuity; changes mean cancel (at the Payment Service too, if it was accepted) and create. |
 | A4 | `paymentDay` is 1–28 so it exists in every month. |
 | A5 | Eligibility belongs to the annuity domain; it's stubbed here. |
 | A6 | `bankAccountId` is a reference; we never see account numbers. |

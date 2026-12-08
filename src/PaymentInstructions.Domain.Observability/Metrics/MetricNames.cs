@@ -16,6 +16,7 @@ public static class MetricNames
     public const string Reconciliations = "reconciliations_total";
     public const string ManualReview = "manual_review_total";
     public const string ManualReviewDecisions = "manual_review_decisions_total";
+    public const string Cancellations = "cancellations_total";
     public const string OutboxPublished = "outbox_published_total";
     public const string OutboxPublishFailures = "outbox_publish_failures_total";
     public const string OutboxOldestUnpublishedAge = "outbox_oldest_unpublished_age_seconds";

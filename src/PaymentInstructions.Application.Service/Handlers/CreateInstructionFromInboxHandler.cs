@@ -40,6 +40,7 @@ public sealed class CreateInstructionFromInboxHandler(
     ILogger<CreateInstructionFromInboxHandler> logger)
 {
     private const string EligibilityUnavailableCode = "ELIGIBILITY_UNAVAILABLE";
+    private const string CancelInProgressCode = "CANCEL_IN_PROGRESS";
     private const int RejectionAnnuityIdMaxLength = 50;
 
     private readonly ProcessingOptions _options = options.Value;
@@ -180,7 +181,7 @@ public sealed class CreateInstructionFromInboxHandler(
         }
         catch (EligibilityUnavailableException ex)
         {
-            await ScheduleRetryOrFailAsync(message, ex, nowUtc, cancellationToken);
+            await ScheduleRetryOrFailAsync(message, EligibilityUnavailableCode, ex, nowUtc, cancellationToken);
             return true;
         }
 
@@ -198,7 +199,17 @@ public sealed class CreateInstructionFromInboxHandler(
 
         // One live instruction per annuity. If two messages race past this check, the unique index
         // UX_PaymentInstruction_ActivePerAnnuity refuses the second save; it is retried and then rejected here.
-        if (await instructions.HasActiveInstructionAsync(activation.AnnuityId!, cancellationToken))
+        PaymentInstructionStatus? liveStatus = await instructions.GetActiveInstructionStatusAsync(activation.AnnuityId!, cancellationToken);
+
+        // A correction in progress: the live instruction is being cancelled at the Payment Service. Wait for it
+        // rather than reject, and create nothing yet, because the old one may still pay until the cancel is confirmed.
+        if (liveStatus == PaymentInstructionStatus.CancelRequested)
+        {
+            await ScheduleRetryOrFailAsync(message, CancelInProgressCode, null, nowUtc, cancellationToken);
+            return true;
+        }
+
+        if (liveStatus is not null)
         {
             await RejectInboxMessageAsync(message, InboxRejectionReason.ActiveInstructionExists, "Annuity already has an active payment instruction.", annuityId, nowUtc, cancellationToken);
             return true;
@@ -288,24 +299,25 @@ public sealed class CreateInstructionFromInboxHandler(
     }
 
     /// <summary>
-    /// The annuity system was unavailable: keeps the message Received and schedules the next try with backoff.
-    /// After <c>Processing:MaxEligibilityAttempts</c> (5) it is marked Failed for a person to look at.
+    /// Not now, but not a rejection: the annuity system was unavailable, or the annuity's instruction is being
+    /// cancelled for a correction. Keeps the message Received and schedules the next try with backoff. After
+    /// <c>Processing:MaxEligibilityAttempts</c> (5) it is marked Failed for a person to look at.
     /// </summary>
-    private async Task ScheduleRetryOrFailAsync(InboxMessage message, EligibilityUnavailableException ex, DateTime nowUtc, CancellationToken cancellationToken)
+    private async Task ScheduleRetryOrFailAsync(InboxMessage message, string errorCode, Exception? ex, DateTime nowUtc, CancellationToken cancellationToken)
     {
         DateTime nextAttemptAtUtc = nowUtc + backoff.DelayFor(message.ProcessingAttempts + 1);
-        message.RecordTransientFailure(EligibilityUnavailableCode, nowUtc, nextAttemptAtUtc, _options.MaxEligibilityAttempts);
+        message.RecordTransientFailure(errorCode, nowUtc, nextAttemptAtUtc, _options.MaxEligibilityAttempts);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         if (message.Status == InboxMessageStatus.Failed)
         {
             metrics.RecordInboxProcessed(MetricOutcomes.Failed);
-            logger.LogError(ex, "Eligibility unavailable for inbox message {InboxMessageId} after {Attempts} attempts; marked Failed for a person to resolve", message.Id, message.ProcessingAttempts);
+            logger.LogError(ex, "Inbox message {InboxMessageId} still blocked ({ErrorCode}) after {Attempts} attempts; marked Failed for a person to resolve", message.Id, errorCode, message.ProcessingAttempts);
             return;
         }
 
         metrics.RecordInboxProcessed(MetricOutcomes.Retry);
-        logger.LogWarning(ex, "Eligibility unavailable for inbox message {InboxMessageId}; retry {Attempt} at {NextAttemptAtUtc}", message.Id, message.ProcessingAttempts, nextAttemptAtUtc);
+        logger.LogWarning(ex, "Inbox message {InboxMessageId} not processed yet ({ErrorCode}); retry {Attempt} at {NextAttemptAtUtc}", message.Id, errorCode, message.ProcessingAttempts, nextAttemptAtUtc);
     }
 
     /// <summary>A redelivery that reached the inbox while the original was being rejected; the original already produced the rejection.</summary>

@@ -30,4 +30,10 @@ public enum PaymentInstructionStatus : byte
 
     /// <summary>A person decided it will not be paid. Final; the annuity can get a new instruction.</summary>
     Cancelled = 7,
+
+    /// <summary>
+    /// It was Succeeded and an operator asked to cancel it (usually to correct it). Reconciliation asks the Payment
+    /// Service to cancel; until it confirms, the instruction is still live there, so it still holds the annuity.
+    /// </summary>
+    CancelRequested = 8,
 }

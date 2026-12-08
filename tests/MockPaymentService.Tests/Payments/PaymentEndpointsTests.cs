@@ -315,6 +315,136 @@ public sealed class PaymentEndpointsTests : IDisposable
     }
 
     /// <summary>
+    /// Cancelling a succeeded payment answers Cancelled with the original payment id, and the status check then
+    /// reports Cancelled too. This is how our service corrects a wrong instruction before sending a new one.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_SucceededPayment_ReturnsCancelledAndStatusShowsCancelled()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        string? paymentId = (string?)(await PaymentClient.ReadObjectAsync(submitted))["paymentId"];
+
+        using HttpResponseMessage response = await _client.CancelAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        JsonObject body = await PaymentClient.ReadObjectAsync(response);
+        Assert.Equal("P-12345", (string?)body["reference"]);
+        Assert.Equal("Cancelled", (string?)body["status"]);
+        Assert.Equal(paymentId, (string?)body["paymentId"]);
+        Assert.Null(body["reasonCode"]);
+        using HttpResponseMessage status = await _client.GetStatusAsync("P-12345");
+        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        JsonObject statusBody = await PaymentClient.ReadObjectAsync(status);
+        Assert.Equal("Cancelled", (string?)statusBody["status"]);
+        Assert.Equal(paymentId, (string?)statusBody["paymentId"]);
+    }
+
+    /// <summary>
+    /// Cancel is idempotent: a retry after a lost response gets the same 200, not an error.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_Twice_ReturnsCancelledBothTimes()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+
+        using HttpResponseMessage first = await _client.CancelAsync("P-12345");
+        using HttpResponseMessage second = await _client.CancelAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        JsonObject firstBody = await PaymentClient.ReadObjectAsync(first);
+        JsonObject secondBody = await PaymentClient.ReadObjectAsync(second);
+        Assert.Equal("Cancelled", (string?)secondBody["status"]);
+        Assert.Equal((string?)firstBody["paymentId"], (string?)secondBody["paymentId"]);
+    }
+
+    [Fact]
+    public async Task Cancel_UnknownReference_ReturnsNotFound()
+    {
+        using HttpResponseMessage response = await _client.CancelAsync("P-NEVER-SENT");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    /// <summary>
+    /// A rejected payment never moved money, so there is nothing to cancel: 422 <c>PAYMENT_NOT_ACTIVE</c>.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_RejectedPayment_ReturnsPaymentNotActive()
+    {
+        await _client.EnqueueAsync("reject");
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+
+        using HttpResponseMessage response = await _client.CancelAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        JsonObject body = await PaymentClient.ReadObjectAsync(response);
+        Assert.Equal("P-12345", (string?)body["reference"]);
+        Assert.Equal("Rejected", (string?)body["status"]);
+        Assert.Equal("PAYMENT_NOT_ACTIVE", (string?)body["reasonCode"]);
+    }
+
+    /// <summary>
+    /// A cancel outage (503) changes nothing, so our service can retry it; the next call cancels.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_CancelUnavailableMode_ReturnsServiceUnavailableThenCancelsOnRetry()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        await _client.EnqueueAsync("cancel-unavailable");
+
+        using HttpResponseMessage unavailable = await _client.CancelAsync("P-12345");
+        JsonObject statusAfterOutage = await PaymentClient.ReadObjectAsync(await _client.GetStatusAsync("P-12345"));
+        using HttpResponseMessage retry = await _client.CancelAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Equal("application/problem+json", unavailable.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("Succeeded", (string?)statusAfterOutage["status"]);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal("Cancelled", (string?)(await PaymentClient.ReadObjectAsync(retry))["status"]);
+    }
+
+    /// <summary>
+    /// Too late to cancel (the payment run has started): 422 <c>CANCEL_NOT_ALLOWED</c> and the payment stays Succeeded.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_CancelRefusedMode_ReturnsCancelNotAllowedAndPaymentStaysSucceeded()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        await _client.EnqueueAsync("cancel-refused");
+
+        using HttpResponseMessage response = await _client.CancelAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        JsonObject body = await PaymentClient.ReadObjectAsync(response);
+        Assert.Equal("P-12345", (string?)body["reference"]);
+        Assert.Equal("Succeeded", (string?)body["status"]);
+        Assert.Equal("CANCEL_NOT_ALLOWED", (string?)body["reasonCode"]);
+        JsonObject status = await PaymentClient.ReadObjectAsync(await _client.GetStatusAsync("P-12345"));
+        Assert.Equal("Succeeded", (string?)status["status"]);
+    }
+
+    /// <summary>
+    /// Resending the original instruction after a cancel replays the stored (now Cancelled) result as a 422; it never
+    /// pays again and never errors.
+    /// </summary>
+    [Fact]
+    public async Task Submit_SameKeyAndBodyAfterCancel_ReplaysCancelledResultWithoutExecuting()
+    {
+        using HttpResponseMessage submitted = await _client.SubmitAsync("P-12345");
+        using HttpResponseMessage cancelled = await _client.CancelAsync("P-12345");
+
+        using HttpResponseMessage resend = await _client.SubmitAsync("P-12345");
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, resend.StatusCode);
+        Assert.True(resend.Headers.Contains(PaymentClient.IdempotentReplayedHeader));
+        JsonObject body = await PaymentClient.ReadObjectAsync(resend);
+        Assert.Equal("Cancelled", (string?)body["status"]);
+        JsonObject? stored = await _client.FindAdminPaymentAsync("P-12345");
+        Assert.Equal(1, (int?)stored?["executions"]);
+    }
+
+    /// <summary>
     /// Moves the fake clock forward 10 seconds at a time until the held request finishes, so slow and timeout modes
     /// complete in milliseconds. Gives up after 10 real seconds.
     /// </summary>

@@ -212,6 +212,30 @@ public sealed class CreateInstructionFromInboxHandlerTests
     }
 
     /// <summary>
+    /// A correction in progress: the live instruction is being cancelled at the Payment Service. The corrected
+    /// activation waits (retried later) instead of being rejected, and nothing is created while the old one may
+    /// still be live there, so two instructions never pay the same annuity.
+    /// </summary>
+    [Fact]
+    public async Task ProcessDueAsync_LiveInstructionIsBeingCancelled_WaitsInsteadOfRejecting()
+    {
+        PaymentInstruction old = TestData.Instruction(reference: "P-1");
+        old.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
+        old.MarkSucceeded("PAY-1", TestData.Now, "test");
+        old.Cancel("Amount corrected", TestData.Now, "operator:operations-console");
+        _instructions.Instructions.Add(old);
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
+        Assert.Equal("CANCEL_IN_PROGRESS", message.LastErrorCode);
+        Assert.Equal(TestData.Now.AddSeconds(10), message.NextAttemptAtUtc);
+        Assert.Single(_instructions.Instructions);
+        Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Retry}"));
+    }
+
+    /// <summary>
     /// If the annuity system can't be reached, that is temporary: the message stays Received with a later next
     /// attempt, instead of being rejected.
     /// </summary>

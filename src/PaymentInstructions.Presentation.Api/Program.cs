@@ -79,6 +79,7 @@ public sealed class Program
 
         app.MapStatusEndpoints();
         app.MapManualReviewEndpoints();
+        app.MapCancelInstructionEndpoints();
         app.MapHealthEndpoints();
         app.MapMetrics(ServiceInfo.MetricsPath);
 

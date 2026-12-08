@@ -70,6 +70,37 @@ internal sealed class PaymentLedger
             ? entry.Result
             : null;
 
+    /// <summary>
+    /// The idempotency key a reference was carried out under, so a cancel can take that key's lock. Null if no
+    /// payment was ever carried out for the reference.
+    /// </summary>
+    public string? FindKeyByReference(string reference) =>
+        _keysByReference.TryGetValue(reference, out string? key) ? key : null;
+
+    /// <summary>
+    /// Notes that a cancel request arrived for this key and returns the entry, or null if the ledger was cleared
+    /// meanwhile. Call while holding the key's lock.
+    /// </summary>
+    public PaymentEntry? RecordCancelRequest(string idempotencyKey)
+    {
+        if (!_entries.TryGetValue(idempotencyKey, out PaymentEntry? entry))
+        {
+            return null;
+        }
+
+        PaymentEntry updated = entry.CancelRequested();
+        _entries[idempotencyKey] = updated;
+        return updated;
+    }
+
+    /// <summary>Cancels the payment stored under this key and returns the Cancelled result. Call while holding the key's lock.</summary>
+    public PaymentResult RecordCancellation(string idempotencyKey)
+    {
+        PaymentEntry cancelled = _entries[idempotencyKey].Cancelled();
+        _entries[idempotencyKey] = cancelled;
+        return cancelled.Result!;
+    }
+
     /// <summary>A copy of every entry, for <c>GET /admin/payments</c>.</summary>
     public IReadOnlyList<PaymentEntry> Snapshot() => [.. _entries.Values];
 

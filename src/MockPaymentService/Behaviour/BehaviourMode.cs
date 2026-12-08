@@ -28,6 +28,13 @@ public enum BehaviourMode
     ProcessThenTimeout = 4,
     /// <summary>The next <c>GET /payments/{reference}</c> gets 503. Does not affect POSTs.</summary>
     StatusUnavailable = 5,
+    /// <summary>The next <c>POST /payments/{reference}/cancel</c> gets 503 and nothing changes.</summary>
+    CancelUnavailable = 6,
+    /// <summary>
+    /// Used up by the next cancel call: a succeeded payment is refused with 422 <c>CANCEL_NOT_ALLOWED</c> (too late,
+    /// the payment run has started) and stays Succeeded. A cancel for any other payment answers as normal.
+    /// </summary>
+    CancelRefused = 7,
 }
 
 /// <summary>Reads and writes the modes in kebab-case (<c>"process-then-timeout"</c>); numbers are refused.</summary>

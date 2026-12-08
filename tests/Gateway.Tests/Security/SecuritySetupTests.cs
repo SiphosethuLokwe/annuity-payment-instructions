@@ -24,6 +24,7 @@ public sealed class SecuritySetupTests : IClassFixture<StubBackend>, IDisposable
 {
     private const string StatusPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001?include=history";
     private const string ReviewPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001/review";
+    private const string CancelPath = "/api/v1/payment-instructions/3f2b8c1e-0000-4000-8000-000000000001/cancel";
 
     private readonly GatewayFactory _factory;
     private readonly HttpClient _client;
@@ -134,6 +135,27 @@ public sealed class SecuritySetupTests : IClassFixture<StubBackend>, IDisposable
     }
 
     /// <summary>
+    /// Cancelling is a payment decision too: the catch-all API route must not let a read-only client through.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_ReadScopeOnly_ReturnsForbidden()
+    {
+        using HttpResponseMessage response = await PostAsync(CancelPath, TestTokens.Create());
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Cancel_ReviewScope_IsForwarded()
+    {
+        using HttpResponseMessage response = await PostAsync(CancelPath, TestTokens.Create(scope: GatewayScopes.ManualReview, clientId: "operations-console"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        EchoedRequest? echoed = await response.Content.ReadFromJsonAsync<EchoedRequest>();
+        Assert.Equal(CancelPath, echoed!.Path);
+    }
+
+    /// <summary>
     /// The reverse: the review scope alone does not grant reading statuses. Each scope opens exactly one thing.
     /// </summary>
     [Fact]
@@ -163,6 +185,19 @@ public sealed class SecuritySetupTests : IClassFixture<StubBackend>, IDisposable
         HttpRequestMessage request = new(HttpMethod.Post, ReviewPath)
         {
             Content = JsonContent.Create(new { decision = "Resend", reason = "Provider confirmed it never arrived" }),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return _client.SendAsync(request);
+    }
+
+    /// <summary>
+    /// Posts a cancel request with a reason through the gateway with the given token.
+    /// </summary>
+    private Task<HttpResponseMessage> PostAsync(string path, string token)
+    {
+        HttpRequestMessage request = new(HttpMethod.Post, path)
+        {
+            Content = JsonContent.Create(new { reason = "Amount corrected by the annuity team" }),
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return _client.SendAsync(request);

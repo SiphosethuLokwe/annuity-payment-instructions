@@ -5,6 +5,8 @@
 #   scripts/mock-behaviour.sh unavailable 10             503 ten times (retry limit, ManualReview)
 #   scripts/mock-behaviour.sh reject                     business rejection (Failed, no retry)
 #   scripts/mock-behaviour.sh status-unavailable         the next status check fails
+#   scripts/mock-behaviour.sh cancel-unavailable         the next cancel gets 503 and changes nothing
+#   scripts/mock-behaviour.sh cancel-refused             the next cancel is refused (CANCEL_NOT_ALLOWED), payment stays Succeeded
 #   scripts/mock-behaviour.sh clear                      back to normal
 #   scripts/mock-behaviour.sh payments                   what the mock has actually executed
 source "$(dirname "$0")/_common.sh"
