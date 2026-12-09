@@ -177,8 +177,8 @@ public sealed class ReconcileInstructionsHandler(
 
     /// <summary>
     /// Asks the Payment Service to cancel a CancelRequested instruction and acts on the answer: confirmed = Cancelled
-    /// (the annuity is free for the correction), refused = back to Succeeded (still live there), not found = ManualReview
-    /// (it contradicts our records), no clear answer = stay CancelRequested and send the cancel again later.
+    /// (the annuity is free for the correction), refused = back to Succeeded (still live there), not live there = Cancelled
+    /// (a contradiction, logged as an error), no clear answer = stay CancelRequested and send the cancel again later.
     /// </summary>
     /// <remarks>
     /// Unlike a payment, sending the cancel again is safe: cancelling twice leaves it cancelled. After the attempt limit
@@ -199,10 +199,11 @@ public sealed class ReconcileInstructionsHandler(
                 instruction.MarkCancelRefusedByPaymentService(outcome.Code, nowUtc, Actor);
                 metrics.RecordReconciliation(MetricOutcomes.CancelRefused);
                 break;
-            case CancelOutcomeKind.NotFound:
-                // Our records say the Payment Service accepted it; it says it has nothing. A person must look.
-                instruction.MarkCancelInconclusive(outcome.Code, nowUtc, nowUtc, maxAttempts: 1, Actor);
-                metrics.RecordReconciliation(MetricOutcomes.CancelNotFound);
+            case CancelOutcomeKind.NotLive:
+                // Contradicts our Succeeded record, but nothing can be paid by it: free the annuity, flag it loudly.
+                instruction.MarkNotLiveAtPaymentService(outcome.Code, nowUtc, Actor);
+                logger.LogError("Cancel of {InstructionReference}: the Payment Service has no live payment ({CancelCode}), contradicting our Succeeded record; cancelled", instruction.Reference, outcome.Code);
+                metrics.RecordReconciliation(MetricOutcomes.CancelNotLive);
                 break;
             case CancelOutcomeKind.Inconclusive:
                 instruction.MarkCancelInconclusive(outcome.Code, nowUtc, nowUtc + backoff.DelayFor(instruction.ReconciliationAttempts + 1), _options.MaxReconciliationAttempts, Actor);

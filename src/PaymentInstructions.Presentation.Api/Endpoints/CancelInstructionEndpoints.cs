@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using PaymentInstructions.Application.Service.Handlers;
 using PaymentInstructions.Application.Service.Models;
 using PaymentInstructions.Domain.Models.Queries;
+using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Presentation.Api.Security;
 
@@ -16,6 +17,7 @@ namespace PaymentInstructions.Presentation.Api.Endpoints;
 internal static class CancelInstructionEndpoints
 {
     public const string Path = StatusEndpoints.BasePath + "/{id:guid}/cancel";
+    private const string LoggerName = "PaymentInstructions.Presentation.Api.Endpoints.CancelInstructionEndpoints";
 
     /// <summary>Maps <c>POST /api/v1/payment-instructions/{id}/cancel</c>, protected by the <c>ManualReview</c> policy. Called by <c>Program.BuildAsync</c>.</summary>
     public static IEndpointRouteBuilder MapCancelInstructionEndpoints(this IEndpointRouteBuilder app)
@@ -43,10 +45,17 @@ internal static class CancelInstructionEndpoints
         ClaimsPrincipal user,
         CancelInstructionHandler handler,
         IPaymentInstructionReadStore store,
+        IPaymentInstructionMetrics metrics,
+        ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
+        ILogger logger = loggerFactory.CreateLogger(LoggerName);
+        logger.LogInformation("Cancel request received for instruction {InstructionId}", id);
+
         if (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length > ManualReviewEndpoints.MaxReasonLength)
         {
+            metrics.RecordCancellation(MetricOutcomes.Rejected);
+            logger.LogWarning("Cancel request for instruction {InstructionId} rejected: reason missing or longer than {MaxReasonLength}", id, ManualReviewEndpoints.MaxReasonLength);
             return TypedResults.Problem(title: "The cancel request is not valid.", detail: $"reason is required, at most {ManualReviewEndpoints.MaxReasonLength} characters.", statusCode: StatusCodes.Status400BadRequest);
         }
 

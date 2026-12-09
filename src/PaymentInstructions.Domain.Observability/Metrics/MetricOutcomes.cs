@@ -21,7 +21,7 @@ public static class MetricOutcomes
     public const string LeaseExpired = "lease_expired";
     public const string CancelConfirmed = "cancel_confirmed";
     public const string CancelRefused = "cancel_refused";
-    public const string CancelNotFound = "cancel_not_found";
+    public const string CancelNotLive = "cancel_not_live";
     public const string CancelRequested = "cancel_requested";
     public const string LeaseLost = "lease_lost";
     public const string Conflict = "conflict";

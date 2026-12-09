@@ -296,19 +296,61 @@ public sealed class PaymentServiceClientTests
     }
 
     /// <summary>
-    /// The Payment Service answered and said no (too late, or nothing live to cancel): a clear refusal, with its reason.
+    /// The Payment Service answered and said no (for example the payment run has started): a clear refusal, with its reason.
     /// </summary>
-    [Theory]
-    [InlineData(HttpStatusCode.UnprocessableEntity)]
-    [InlineData(HttpStatusCode.Conflict)]
-    public async Task CancelAsync_Refused_ReturnsTheReason(HttpStatusCode status)
+    [Fact]
+    public async Task CancelAsync_Refused_ReturnsTheReason()
     {
-        StubHttpHandler handler = new StubHttpHandler().Respond(status, """{"reference":"P-12345","status":"Succeeded","reasonCode":"CANCEL_NOT_ALLOWED"}""");
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.UnprocessableEntity, """{"reference":"P-12345","status":"Succeeded","reasonCode":"CANCEL_NOT_ALLOWED"}""");
 
         CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
 
         Assert.Equal(CancelOutcomeKind.Refused, outcome.Kind);
         Assert.Equal("CANCEL_NOT_ALLOWED", outcome.Code);
+    }
+
+    /// <summary>
+    /// A refusal without a usable reason still needs a code: the HTTP status. And a code longer than the column
+    /// (100) is cut, so saving it can't fail and leave the cancel retrying for ever.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"reasonCode":""}""", "HTTP_422")]
+    [InlineData("""{"reasonCode":"   "}""", "HTTP_422")]
+    [InlineData("{}", "HTTP_422")]
+    public async Task CancelAsync_RefusedWithoutAReason_UsesTheHttpStatus(string body, string expectedCode)
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.UnprocessableEntity, body);
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.Refused, outcome.Kind);
+        Assert.Equal(expectedCode, outcome.Code);
+    }
+
+    [Fact]
+    public async Task CancelAsync_RefusedWithAVeryLongReason_IsCutToTheColumnLength()
+    {
+        string longCode = new('X', 150);
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.UnprocessableEntity, $$"""{"reasonCode":"{{longCode}}"}""");
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(100, outcome.Code.Length);
+    }
+
+    /// <summary>
+    /// PAYMENT_NOT_ACTIVE: the Payment Service holds the payment as rejected, so nothing is live to cancel. That is
+    /// not a "no", it is the same as 404.
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_PaymentNotActive_IsNotLive()
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.UnprocessableEntity, """{"reference":"P-12345","status":"Rejected","reasonCode":"PAYMENT_NOT_ACTIVE"}""");
+
+        CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
+
+        Assert.Equal(CancelOutcomeKind.NotLive, outcome.Kind);
+        Assert.Equal("PAYMENT_NOT_ACTIVE", outcome.Code);
     }
 
     [Fact]
@@ -318,17 +360,18 @@ public sealed class PaymentServiceClientTests
 
         CancelOutcome outcome = await Client(handler).CancelAsync("P-12345", CancellationToken.None);
 
-        Assert.Equal(CancelOutcomeKind.NotFound, outcome.Kind);
+        Assert.Equal(CancelOutcomeKind.NotLive, outcome.Kind);
     }
 
     /// <summary>
     /// No clear answer: try again later. Safe, because cancelling twice leaves it cancelled. A 200 that doesn't say
-    /// Cancelled isn't proof either.
+    /// Cancelled isn't proof either, and 409 means a request for this reference is still being processed.
     /// </summary>
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable, "{}")]
     [InlineData(HttpStatusCode.GatewayTimeout, "{}")]
     [InlineData(HttpStatusCode.Unauthorized, "{}")]
+    [InlineData(HttpStatusCode.Conflict, """{"reasonCode":"REQUEST_IN_PROGRESS"}""")]
     [InlineData(HttpStatusCode.OK, """{"reference":"P-12345","status":"Succeeded"}""")]
     [InlineData(HttpStatusCode.OK, "not json")]
     public async Task CancelAsync_NoClearAnswer_IsInconclusive(HttpStatusCode status, string body)

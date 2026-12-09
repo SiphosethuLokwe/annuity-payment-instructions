@@ -426,6 +426,67 @@ public sealed class PaymentInstructionTests
         Assert.Equal("PAY-889", instruction.ExternalPaymentId);
     }
 
+    /// <summary>
+    /// The cancel ran out of attempts and went to ManualReview, but the payment may still be live at the Payment
+    /// Service. Cancelling it here would free the annuity and let the correction pay it a second time, so the
+    /// operator's cancel asks the Payment Service again instead.
+    /// </summary>
+    [Fact]
+    public void Cancel_ManualReviewAfterACancelAttempt_AsksThePaymentServiceAgain()
+    {
+        PaymentInstruction instruction = ManualReviewAfterCancelAttempts();
+
+        instruction.Cancel("Try the cancel again", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+        Assert.Equal(0, instruction.ReconciliationAttempts);
+        Assert.Equal(Now, instruction.NextAttemptAtUtc);
+    }
+
+    /// <summary>
+    /// The review call's Cancel follows the same rule: live at the Payment Service means cancel it there first.
+    /// </summary>
+    [Fact]
+    public void CancelAfterReview_ManualReviewAfterACancelAttempt_AsksThePaymentServiceAgain()
+    {
+        PaymentInstruction instruction = ManualReviewAfterCancelAttempts();
+
+        instruction.CancelAfterReview("Try the cancel again", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.CancelRequested, instruction.Status);
+    }
+
+    /// <summary>
+    /// The Payment Service has no live payment under this reference (404, or the payment was rejected there). That
+    /// contradicts our Succeeded record, but nothing can be paid by it, so the annuity is freed for the correction.
+    /// The code is kept so the contradiction can be looked into.
+    /// </summary>
+    [Fact]
+    public void MarkNotLiveAtPaymentService_CancelRequested_IsCancelledWithTheCode()
+    {
+        PaymentInstruction instruction = CancelRequested();
+
+        instruction.MarkNotLiveAtPaymentService("PAYMENT_NOT_ACTIVE", Now, Actor);
+
+        Assert.Equal(PaymentInstructionStatus.Cancelled, instruction.Status);
+        Assert.Equal("PAYMENT_NOT_ACTIVE", instruction.LastErrorCode);
+        Assert.Contains("PAYMENT_NOT_ACTIVE", instruction.RecordedTransitions[^1].Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The audit column holds 300 characters, and the API allows a 250-character reason: the operator's full reason
+    /// must fit with the prefix.
+    /// </summary>
+    [Fact]
+    public void Cancel_Succeeded_KeepsTheOperatorsFullReasonInTheAuditColumn()
+    {
+        PaymentInstruction instruction = Succeeded();
+
+        instruction.Cancel(new string('x', 250), Now, Actor);
+
+        Assert.True(instruction.RecordedTransitions[^1].Reason.Length <= 300);
+    }
+
     [Fact]
     public void MarkCancelledByPaymentService_CancelRequested_IsCancelledAndFinal()
     {
@@ -492,6 +553,7 @@ public sealed class PaymentInstructionTests
         Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelledByPaymentService(Now, Actor));
         Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelRefusedByPaymentService("X", Now, Actor));
         Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkCancelInconclusive("X", Now, Now, MaxReconciliationAttempts, Actor));
+        Assert.Throws<InvalidStatusTransitionException>(() => instruction.MarkNotLiveAtPaymentService("X", Now, Actor));
     }
 
     /// <summary>
@@ -670,6 +732,21 @@ public sealed class PaymentInstructionTests
     {
         PaymentInstruction instruction = Succeeded();
         instruction.Cancel("Amount corrected", Now, Actor);
+        return instruction;
+    }
+
+    /// <summary>
+    /// A Succeeded instruction whose cancel got no clear answer until the attempts ran out: ManualReview, and the
+    /// payment may still be live at the Payment Service.
+    /// </summary>
+    private static PaymentInstruction ManualReviewAfterCancelAttempts()
+    {
+        PaymentInstruction instruction = CancelRequested();
+        for (int attempt = 0; attempt < MaxReconciliationAttempts; attempt++)
+        {
+            instruction.MarkCancelInconclusive("HTTP_503", Now, Now, MaxReconciliationAttempts, Actor);
+        }
+
         return instruction;
     }
 

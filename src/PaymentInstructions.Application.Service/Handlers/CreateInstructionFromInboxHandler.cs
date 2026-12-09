@@ -205,7 +205,7 @@ public sealed class CreateInstructionFromInboxHandler(
         // rather than reject, and create nothing yet, because the old one may still pay until the cancel is confirmed.
         if (liveStatus == PaymentInstructionStatus.CancelRequested)
         {
-            await ScheduleRetryOrFailAsync(message, CancelInProgressCode, null, nowUtc, cancellationToken);
+            await WaitForCancelAsync(message, nowUtc, cancellationToken);
             return true;
         }
 
@@ -299,8 +299,21 @@ public sealed class CreateInstructionFromInboxHandler(
     }
 
     /// <summary>
-    /// Not now, but not a rejection: the annuity system was unavailable, or the annuity's instruction is being
-    /// cancelled for a correction. Keeps the message Received and schedules the next try with backoff. After
+    /// The annuity's instruction is being cancelled for a correction: look again shortly, without using up the
+    /// message's attempts. A cancel can take far longer than 5 tries, and the wait ends when the cancel does.
+    /// </summary>
+    private async Task WaitForCancelAsync(InboxMessage message, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        DateTime nextAttemptAtUtc = nowUtc + backoff.DelayFor(1);
+        message.WaitUntil(CancelInProgressCode, nextAttemptAtUtc);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        metrics.RecordInboxProcessed(MetricOutcomes.Retry);
+        logger.LogInformation("Inbox message {InboxMessageId} waits: the annuity's instruction is being cancelled; next look at {NextAttemptAtUtc}", message.Id, nextAttemptAtUtc);
+    }
+
+    /// <summary>
+    /// Not now, but not a rejection: the annuity system was unavailable. Keeps the message Received and schedules the next try with backoff. After
     /// <c>Processing:MaxEligibilityAttempts</c> (5) it is marked Failed for a person to look at.
     /// </summary>
     private async Task ScheduleRetryOrFailAsync(InboxMessage message, string errorCode, Exception? ex, DateTime nowUtc, CancellationToken cancellationToken)

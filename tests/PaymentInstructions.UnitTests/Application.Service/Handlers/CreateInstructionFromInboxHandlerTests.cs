@@ -230,9 +230,41 @@ public sealed class CreateInstructionFromInboxHandlerTests
 
         Assert.Equal(InboxMessageStatus.Received, message.Status);
         Assert.Equal("CANCEL_IN_PROGRESS", message.LastErrorCode);
+        Assert.Equal(0, message.ProcessingAttempts);
         Assert.Equal(TestData.Now.AddSeconds(10), message.NextAttemptAtUtc);
         Assert.Single(_instructions.Instructions);
         Assert.Equal(1, _metrics.Count($"inbox_processed:{MetricOutcomes.Retry}"));
+    }
+
+    /// <summary>
+    /// Waiting for a cancel doesn't use up the attempts meant for an unavailable annuity system: the cancel can take
+    /// much longer than 5 tries (up to 10 tries with backoff to 15 minutes). The wait ends when the old instruction
+    /// leaves CancelRequested, so it is still bounded.
+    /// </summary>
+    [Fact]
+    public async Task ProcessDueAsync_CancelTakesLongerThanTheAttemptLimit_TheCorrectionKeepsWaiting()
+    {
+        PaymentInstruction old = TestData.Instruction(reference: "P-1");
+        old.ClaimForSubmission(TestData.Now, TimeSpan.FromSeconds(30), "test");
+        old.MarkSucceeded("PAY-1", TestData.Now, "test");
+        old.Cancel("Amount corrected", TestData.Now, "operator:operations-console");
+        _instructions.Instructions.Add(old);
+        InboxMessage message = await Receive(TestData.ValidActivation());
+
+        for (int pass = 0; pass < 8; pass++)
+        {
+            await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Equal(InboxMessageStatus.Received, message.Status);
+        Assert.Equal(8, _metrics.Count($"inbox_processed:{MetricOutcomes.Retry}"));
+
+        old.MarkCancelledByPaymentService(_time.GetUtcNow().UtcDateTime, "test");
+        await Handler().CreateInstructionsFromInboxAsync(CancellationToken.None);
+
+        Assert.Equal(InboxMessageStatus.Processed, message.Status);
+        Assert.Equal(2, _instructions.Instructions.Count);
     }
 
     /// <summary>

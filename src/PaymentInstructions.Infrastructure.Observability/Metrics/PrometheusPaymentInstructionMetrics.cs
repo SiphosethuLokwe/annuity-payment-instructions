@@ -151,7 +151,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
             _submissions.WithLabels(outcome);
         }
 
-        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Failed, MetricOutcomes.NotReceived, MetricOutcomes.Inconclusive, MetricOutcomes.LeaseExpired, MetricOutcomes.Error, MetricOutcomes.CancelConfirmed, MetricOutcomes.CancelRefused, MetricOutcomes.CancelNotFound })
+        foreach (string outcome in new[] { MetricOutcomes.Succeeded, MetricOutcomes.Failed, MetricOutcomes.NotReceived, MetricOutcomes.Inconclusive, MetricOutcomes.LeaseExpired, MetricOutcomes.Error, MetricOutcomes.CancelConfirmed, MetricOutcomes.CancelRefused, MetricOutcomes.CancelNotLive })
         {
             _reconciliations.WithLabels(outcome);
         }
@@ -166,7 +166,7 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
             }
         }
 
-        foreach (string outcome in new[] { MetricOutcomes.Applied, MetricOutcomes.Refused, MetricOutcomes.Conflict, MetricOutcomes.CancelRequested })
+        foreach (string outcome in new[] { MetricOutcomes.Applied, MetricOutcomes.Refused, MetricOutcomes.Conflict, MetricOutcomes.CancelRequested, MetricOutcomes.Rejected })
         {
             _cancellations.WithLabels(outcome);
         }
