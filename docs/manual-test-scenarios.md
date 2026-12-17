@@ -19,7 +19,7 @@ Produce each message in **Kafka UI**, step through the service in **Visual Studi
    | Validated, eligibility, instruction created or rejected | `Application.Service/Handlers/CreateInstructionFromInboxHandler.ValidateAndCreateInstructionAsync` |
    | Audit + outbox rows added to the save | `Infrastructure.Persistence/Context/PaymentInstructionsDbContext.SaveChangesAsync` |
    | Sent to the Payment Service | `Application.Service/Handlers/SubmitDueInstructionsHandler.SendToPaymentServiceAsync` |
-   | Outcome classified (timeout → Unknown) | `Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient` |
+   | Outcome classified (timeout → Unknown) | `Application.Thirdparty.PaymentApi/Clients/PaymentClient` |
    | Status check after Unknown | `Application.Service/Handlers/ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync` |
    | Status event published | `Application.Service/Handlers/PublishOutboxHandler.PublishUnsentEventsAsync` |
 

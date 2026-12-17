@@ -54,7 +54,7 @@ Run the infrastructure in Docker and the service in Visual Studio, so you can st
 | 1. Kafka message arrives, saved to the inbox, then the offset is stored | `Infrastructure.Kafka/Consumers/ActivationConsumerWorker.SaveToInboxThenStoreOffsetAsync` → `Application.Handlers/Kafka/Consumers/AnnuityActivatedHandler.SaveToInboxAsync` |
 | 2. Validate, check eligibility, create the instruction (P-xxxxx) | `Application.Service/Handlers/CreateInstructionFromInboxHandler.ValidateAndCreateInstructionAsync` |
 | 3. Audit row and outbox event written in the same save | `Infrastructure.Persistence/Context/PaymentInstructionsDbContext.SaveChangesAsync` |
-| 4. Claim and send to the Payment Service | `Application.Service/Handlers/SubmitDueInstructionsHandler.SendToPaymentServiceAsync` → `Application.Thirdparty.PaymentApi/Clients/PaymentServiceClient` |
+| 4. Claim and send to the Payment Service | `Application.Service/Handlers/SubmitDueInstructionsHandler.SendToPaymentServiceAsync` → `Application.Thirdparty.PaymentApi/Clients/PaymentClient` |
 | 5. After a timeout: check the status | `Application.Service/Handlers/ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync` (set `scripts/mock-behaviour.sh process-then-timeout` first) |
 | 6. Status event published to Kafka | `Application.Service/Handlers/PublishOutboxHandler.PublishUnsentEventsAsync` |
 
@@ -141,6 +141,22 @@ docker run --rm -v "$PWD/monitoring/prometheus:/rules" --entrypoint promtool qua
 
 The integration tests need Docker. If Docker Hub can't be reached (Testcontainers pulls its clean-up helper from there), set `TESTCONTAINERS_RYUK_DISABLED=true`.
 
+## Where to find things
+
+The design follows the TFG Payment Processor. If you know that codebase, these are the same places:
+
+| Looking for | File |
+|---|---|
+| HTTP resilience (retry, circuit breaker, timeout) | `Application.HttpService/Extensions/ServiceCollectionExtensions.cs` (`AddResilientHttpClient`) |
+| Payment Service settings for that pipeline | `Application.Thirdparty.PaymentApi/Extensions/ServiceCollectionExtensions.cs` (`AddPaymentClient`) |
+| How a Payment Service client is created | `Application.Thirdparty.PaymentApi/PaymentClientFactory.cs` (`IPaymentClientFactory.Create()`) |
+| How each HTTP answer is classified (paid, refused, not sent, unknown) | `Application.Thirdparty.PaymentApi/Clients/PaymentClient.cs` |
+| Getting and caching the Keycloak token | `Application.Authentication/Clients/AuthenticationClient.cs` |
+| Unit of work and its factory | `Domain.UnitOfWork/`, `Infrastructure.Persistence/UnitOfWork/` |
+| Where everything is wired | `Presentation.Api/Dependencies/DependencyRegistration.cs` |
+
+One deliberate difference from TFG's `Tfg.Http.ResilientClient`: only GET is retried. TFG retries any request on a 5xx, but a retried payment POST could pay twice; a resend is decided by the workflow after the Unknown state is saved.
+
 ## Repository layout
 
 The projects follow the TFG layout: each project has one job, and its name says what it is.
@@ -153,7 +169,7 @@ src/
   PaymentInstructions.Domain.Models/         data passed between layers: submission, outcomes, eligibility, query views
   PaymentInstructions.Domain.Interfaces/     ports to the outside: Payment Service, eligibility, event publisher, randomness
   PaymentInstructions.Domain.Repository/     repository interfaces: instructions, inbox, outbox, archive, references, reads
-  PaymentInstructions.Domain.UnitOfWork/     IPaymentInstructionsUnitOfWork
+  PaymentInstructions.Domain.UnitOfWork/     IPaymentInstructionsUnitOfWork (exposes the repositories), IUnitOfWorkFactory
   PaymentInstructions.Domain.Observability/  metric definitions, outcome labels, worker names
 
   Application (business logic; never references Infrastructure)
@@ -165,8 +181,10 @@ src/
   PaymentInstructions.Application.Models/        Configuration/: every options class
   PaymentInstructions.Application.Constants/     identifier patterns, frequency codes, health-check tags
   PaymentInstructions.Application.Helpers/       activation JSON parsing, retry backoff
-  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: token provider + bearer handler
-  PaymentInstructions.Application.Thirdparty.PaymentApi/     the Payment Service client and its resilience pipeline
+  PaymentInstructions.Application.HttpService/   resilient HTTP: AddResilientHttpClient (retry GET only, circuit breaker,
+                                                 timeout), IResilientHttpClientFactory, Clients/Base/ApiClientBase
+  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: IAuthenticationClient, Clients/AuthenticationClient
+  PaymentInstructions.Application.Thirdparty.PaymentApi/     IPaymentClientFactory -> Clients/PaymentClient, Request/V1, Response/V1
   PaymentInstructions.Application.Thirdparty.EligibilityApi/ the eligibility stub
 
   Infrastructure (technology)

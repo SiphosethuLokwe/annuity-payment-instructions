@@ -1,6 +1,6 @@
 namespace PaymentInstructions.Domain.Models;
 
-/// <summary>What happened when we POSTed a payment, from <c>IPaymentServiceClient.SubmitAsync</c>.</summary>
+/// <summary>What happened when we POSTed a payment, from <c>IPaymentClient.SubmitAsync</c>.</summary>
 /// <remarks>
 /// <c>SubmitDueInstructionsHandler</c> picks the next status from <see cref="Kind"/>: Succeeded, Failed, back to
 /// Pending (transient) or Unknown.

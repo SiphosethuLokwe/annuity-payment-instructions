@@ -4,7 +4,6 @@ using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Domain.Interfaces;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
@@ -21,9 +20,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// share one transaction: the event is saved with the change, and this job sends it afterwards.
 /// </remarks>
 public sealed class PublishOutboxHandler(
-    IOutboxStore store,
     IEventPublisher publisher,
-    IPaymentInstructionsUnitOfWork unitOfWork,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     IOptions<ProcessingOptions> options,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
@@ -37,9 +35,10 @@ public sealed class PublishOutboxHandler(
     /// </summary>
     public async Task<int> PublishUnsentEventsAsync(CancellationToken cancellationToken)
     {
-        int published = await unitOfWork.ExecuteInTransactionAsync(PublishWhileHoldingTheLockAsync, cancellationToken);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
+        int published = await unitOfWork.ExecuteInTransactionAsync(ct => PublishWhileHoldingTheLockAsync(unitOfWork, ct), cancellationToken);
 
-        DateTime? oldest = await store.GetOldestUnpublishedCreatedAtAsync(cancellationToken);
+        DateTime? oldest = await unitOfWork.OutboxStore.GetOldestUnpublishedCreatedAtAsync(cancellationToken);
         double ageSeconds = oldest is { } createdAt ? Math.Max(0, (timeProvider.GetUtcNow().UtcDateTime - createdAt).TotalSeconds) : 0;
         metrics.SetOutboxOldestUnpublishedAge(ageSeconds);
 
@@ -53,15 +52,15 @@ public sealed class PublishOutboxHandler(
     /// <remarks>
     /// The lock is released when the transaction ends. Rows sent before a failure are still committed as published.
     /// </remarks>
-    private async Task<int> PublishWhileHoldingTheLockAsync(CancellationToken cancellationToken)
+    private async Task<int> PublishWhileHoldingTheLockAsync(IPaymentInstructionsUnitOfWork unitOfWork, CancellationToken cancellationToken)
     {
-        if (!await store.TryTakePublisherLockAsync(cancellationToken))
+        if (!await unitOfWork.OutboxStore.TryTakePublisherLockAsync(cancellationToken))
         {
             logger.LogDebug("Another replica holds the outbox publisher lock; skipping this run");
             return 0;
         }
 
-        IReadOnlyList<OutboxEnvelope> pending = await store.ReadUnpublishedAsync(options.Value.BatchSize, cancellationToken);
+        IReadOnlyList<OutboxEnvelope> pending = await unitOfWork.OutboxStore.ReadUnpublishedAsync(options.Value.BatchSize, cancellationToken);
 
         int published = 0;
         foreach (OutboxEnvelope envelope in pending)
@@ -75,13 +74,13 @@ public sealed class PublishOutboxHandler(
                 metrics.RecordOutboxPublishFailure();
                 logger.LogError(ex, "Could not publish outbox message {OutboxMessageId} ({EventType}) to {Topic}; will retry in order", envelope.Id, envelope.EventType, envelope.Topic);
                 string error = ex.Message.Length > LastErrorMaxLength ? ex.Message[..LastErrorMaxLength] : ex.Message;
-                await store.RecordPublishFailureAsync(envelope.Id, error, cancellationToken);
+                await unitOfWork.OutboxStore.RecordPublishFailureAsync(envelope.Id, error, cancellationToken);
 
                 // Stop here: sending later events now would let them overtake this one.
                 break;
             }
 
-            await store.MarkPublishedAsync(envelope.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+            await unitOfWork.OutboxStore.MarkPublishedAsync(envelope.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
             metrics.RecordOutboxPublished();
             published++;
             logger.LogDebug("Published outbox message {OutboxMessageId} ({EventType}) to {Topic}", envelope.Id, envelope.EventType, envelope.Topic);

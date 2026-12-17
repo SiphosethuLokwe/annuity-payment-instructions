@@ -2,7 +2,7 @@ namespace PaymentInstructions.Domain.Models;
 
 /// <summary>
 /// The four things a payment submission can end as. Which HTTP codes fall in which kind is decided in
-/// <c>PaymentServiceClient</c>.
+/// <c>PaymentClient</c>.
 /// </summary>
 public enum SubmissionOutcomeKind
 {

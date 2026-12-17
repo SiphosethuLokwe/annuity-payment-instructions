@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Json;
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PaymentInstructions.Application.Authentication.Exceptions;
+using PaymentInstructions.Application.Authentication.Interfaces;
+using PaymentInstructions.Application.HttpService.Clients.Base;
+using PaymentInstructions.Application.HttpService.Interfaces;
 using PaymentInstructions.Application.Thirdparty.PaymentApi.Constants;
-using PaymentInstructions.Application.Thirdparty.PaymentApi.Models;
-using PaymentInstructions.Domain.Interfaces;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Interfaces;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Request.V1;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Response.V1;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
 using Polly.CircuitBreaker;
@@ -22,15 +24,18 @@ namespace PaymentInstructions.Application.Thirdparty.PaymentApi.Clients;
 /// <remarks>
 /// Used by <c>SubmitDueInstructionsHandler</c> (POST) and <c>ReconcileInstructionsHandler</c> (GET, and POST cancel). It never throws
 /// for a Payment Service problem: every result, including network errors, comes back as an outcome the handler
-/// turns into a status change. The <c>HttpClient</c> it gets already has the bearer token, retry (GET only),
-/// circuit breaker and timeout in its pipeline (<c>PaymentServiceRegistration</c>).
+/// turns into a status change. Every call goes through the named resilient client <c>PaymentClient</c>: retry (GET
+/// only), circuit breaker and per-attempt timeout, defined in <c>Application.HttpService</c>'s
+/// <c>AddResilientHttpClient</c>. The bearer token comes from <see cref="IAuthenticationClient"/> before each call.
+/// Created once by <c>PaymentClientFactory</c>.
 /// </remarks>
-internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionMetrics metrics, ILogger<PaymentServiceClient> logger) : IPaymentServiceClient
+internal sealed class PaymentClient(
+    IResilientHttpClientFactory resilientHttpClientFactory,
+    IAuthenticationClient authenticationClient,
+    IPaymentInstructionMetrics metrics,
+    ILogger<PaymentClient> logger)
+    : ApiClientBase(resilientHttpClientFactory, PaymentClientConstants.HttpClientName), IPaymentClient
 {
-    private const string SubmitOperation = "submit";
-    private const string StatusOperation = "status";
-    private const string CancelOperation = "cancel";
-
     /// <summary>
     /// Sends <c>POST /payments</c> with the instruction's reference as the <c>Idempotency-Key</c>, and says what
     /// happened: Accepted, Rejected, TransientFailure (not sent, safe to resend) or Unknown (may have been paid).
@@ -44,28 +49,11 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         ArgumentNullException.ThrowIfNull(submission);
         logger.LogDebug("POST /payments for {InstructionReference}", submission.Reference);
 
-        using HttpRequestMessage request = new(HttpMethod.Post, PaymentServiceRoutes.Payments)
-        {
-            Content = JsonContent.Create(new SubmitPaymentRequest
-            {
-                Reference = submission.Reference,
-                AnnuityId = submission.AnnuityId,
-                Amount = submission.Amount,
-                Currency = submission.Currency,
-                Frequency = submission.Frequency,
-                PaymentDay = submission.PaymentDay,
-                BankAccountId = submission.BankAccountId,
-            }),
-        };
-
-        // Same reference on every attempt for this instruction, so if a request lands twice it is paid once.
-        request.Headers.Add(PaymentServiceHeaders.IdempotencyKey, submission.Reference);
-
         long started = Stopwatch.GetTimestamp();
-        SubmissionOutcome outcome = await SendSubmissionAsync(request, cancellationToken);
-        metrics.RecordPaymentServiceCall(SubmitOperation, outcome.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
+        SubmissionOutcome outcome = await SendSubmissionAsync(submission, cancellationToken);
+        metrics.RecordPaymentServiceCall(PaymentClientConstants.SubmitOperation, outcome.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
 
-        LogOutcome(submission.Reference, SubmitOperation, outcome.Kind.ToString(), outcome.Code);
+        LogOutcome(submission.Reference, PaymentClientConstants.SubmitOperation, outcome.Kind.ToString(), outcome.Code);
         return outcome;
     }
 
@@ -84,9 +72,9 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
         long started = Stopwatch.GetTimestamp();
         StatusLookup lookup = await SendStatusAsync(reference, cancellationToken);
-        metrics.RecordPaymentServiceCall(StatusOperation, lookup.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
+        metrics.RecordPaymentServiceCall(PaymentClientConstants.StatusOperation, lookup.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
 
-        LogOutcome(reference, StatusOperation, lookup.Kind.ToString(), lookup.Code);
+        LogOutcome(reference, PaymentClientConstants.StatusOperation, lookup.Kind.ToString(), lookup.Code);
         return lookup;
     }
 
@@ -105,9 +93,9 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
         long started = Stopwatch.GetTimestamp();
         CancelOutcome outcome = await SendCancelAsync(reference, cancellationToken);
-        metrics.RecordPaymentServiceCall(CancelOperation, outcome.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
+        metrics.RecordPaymentServiceCall(PaymentClientConstants.CancelOperation, outcome.Kind.ToString(), Stopwatch.GetElapsedTime(started).TotalSeconds);
 
-        LogOutcome(reference, CancelOperation, outcome.Kind.ToString(), outcome.Code);
+        LogOutcome(reference, PaymentClientConstants.CancelOperation, outcome.Kind.ToString(), outcome.Code);
         return outcome;
     }
 
@@ -115,16 +103,21 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
     /// Sends the POST and turns every exception into an outcome. The question for each one is: could the request
     /// have reached the Payment Service? If not, it's a TransientFailure; if maybe, it's Unknown.
     /// </summary>
-    private async Task<SubmissionOutcome> SendSubmissionAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    private async Task<SubmissionOutcome> SendSubmissionAsync(PaymentSubmission submission, CancellationToken cancellationToken)
     {
         try
         {
-            using HttpResponseMessage response = await http.SendAsync(request, cancellationToken);
+            string token = await authenticationClient.GetBearerTokenAsync(cancellationToken);
+
+            // Same reference on every attempt for this instruction, so if a request lands twice it is paid once.
+            Dictionary<string, string> headers = new() { [PaymentServiceHeaders.IdempotencyKey] = submission.Reference };
+            using HttpRequestMessage request = BuildRequestWithJsonBody(HttpMethod.Post, PaymentServiceRoutes.Payments, ToRequest(submission), token, headers);
+            using HttpResponseMessage response = await SendAsync(request, cancellationToken);
             return await ClassifySubmissionAsync(response, cancellationToken);
         }
         catch (TokenAcquisitionException ex)
         {
-            // Thrown by BearerTokenHandler before anything left the service: safe to resend.
+            // Thrown by the authentication client before anything left the service: safe to resend.
             logger.LogWarning(ex, "No token for the Payment Service; the request was not sent");
             return Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.TokenUnavailable);
         }
@@ -165,7 +158,9 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
     {
         try
         {
-            using HttpResponseMessage response = await http.GetAsync(PaymentServiceRoutes.Payment(reference), cancellationToken);
+            string token = await authenticationClient.GetBearerTokenAsync(cancellationToken);
+            using HttpRequestMessage request = BuildRequestWithoutBody(HttpMethod.Get, PaymentServiceRoutes.Payment(reference), token);
+            using HttpResponseMessage response = await SendAsync(request, cancellationToken);
             return await ClassifyStatusAsync(response, cancellationToken);
         }
         catch (TokenAcquisitionException ex)
@@ -203,7 +198,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         // is Unknown: something came back, but not enough to be sure.
         if (response.IsSuccessStatusCode)
         {
-            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            PaymentResponse? body = await ReadJsonOrDefaultAsync<PaymentResponse>(response, cancellationToken);
             return body?.Status switch
             {
                 PaymentResponseStatuses.Succeeded when !string.IsNullOrWhiteSpace(body.PaymentId) =>
@@ -219,7 +214,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         // reference already exists there with a different body, so something may already have been paid: Unknown.
         if (status is HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest)
         {
-            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            PaymentResponse? body = await ReadJsonOrDefaultAsync<PaymentResponse>(response, cancellationToken);
             return body?.ReasonCode == PaymentServiceOutcomeCodes.IdempotencyKeyReused
                 ? Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.IdempotencyKeyReused)
                 : Submission(SubmissionOutcomeKind.Rejected, body?.ReasonCode ?? PaymentServiceOutcomeCodes.Http(status));
@@ -259,7 +254,9 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
     {
         try
         {
-            using HttpResponseMessage response = await http.PostAsync(PaymentServiceRoutes.Cancel(reference), content: null, cancellationToken);
+            string token = await authenticationClient.GetBearerTokenAsync(cancellationToken);
+            using HttpRequestMessage request = BuildRequestWithoutBody(HttpMethod.Post, PaymentServiceRoutes.Cancel(reference), token);
+            using HttpResponseMessage response = await SendAsync(request, cancellationToken);
             return await ClassifyCancelAsync(response, cancellationToken);
         }
         catch (TokenAcquisitionException ex)
@@ -295,7 +292,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
         if (response.IsSuccessStatusCode)
         {
-            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            PaymentResponse? body = await ReadJsonOrDefaultAsync<PaymentResponse>(response, cancellationToken);
             return body?.Status == PaymentResponseStatuses.Cancelled
                 ? Cancel(CancelOutcomeKind.Cancelled, PaymentServiceOutcomeCodes.Ok)
                 : Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.UnreadableResponse);
@@ -310,7 +307,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         // 409/422: it answered and said no (too late, or not live). Asking again would get the same answer.
         if (status is HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
         {
-            PaymentResponse? body = await ReadAsync(response, cancellationToken);
+            PaymentResponse? body = await ReadJsonOrDefaultAsync<PaymentResponse>(response, cancellationToken);
             return Cancel(CancelOutcomeKind.Refused, body?.ReasonCode ?? PaymentServiceOutcomeCodes.Http(status));
         }
 
@@ -337,7 +334,7 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
 
         // 2xx: the body has the answer. A status we don't recognise (for example still processing) is kept as the
         // code, upper-cased, and treated as Inconclusive.
-        PaymentResponse? body = await ReadAsync(response, cancellationToken);
+        PaymentResponse? body = await ReadJsonOrDefaultAsync<PaymentResponse>(response, cancellationToken);
         return body?.Status switch
         {
             PaymentResponseStatuses.Succeeded when !string.IsNullOrWhiteSpace(body.PaymentId) =>
@@ -349,18 +346,17 @@ internal sealed class PaymentServiceClient(HttpClient http, IPaymentInstructionM
         };
     }
 
-    /// <summary>Reads the JSON body, or returns null if it isn't valid JSON, so a bad body becomes an outcome, not a crash.</summary>
-    private static async Task<PaymentResponse?> ReadAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    /// <summary>Maps the domain submission to the V1 request body.</summary>
+    private static SubmitPaymentRequest ToRequest(PaymentSubmission submission) => new()
     {
-        try
-        {
-            return await response.Content.ReadFromJsonAsync<PaymentResponse>(cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+        Reference = submission.Reference,
+        AnnuityId = submission.AnnuityId,
+        Amount = submission.Amount,
+        Currency = submission.Currency,
+        Frequency = submission.Frequency,
+        PaymentDay = submission.PaymentDay,
+        BankAccountId = submission.BankAccountId,
+    };
 
     /// <summary>The connection was never established, so the request cannot have reached the service.</summary>
     private static bool IsNotSent(HttpRequestException exception) =>

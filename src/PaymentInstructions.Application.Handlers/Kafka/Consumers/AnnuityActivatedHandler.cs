@@ -4,7 +4,6 @@ using PaymentInstructions.Application.Handlers.Models;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
@@ -19,8 +18,7 @@ namespace PaymentInstructions.Application.Handlers.Kafka.Consumers;
 /// so a crash before the save means Kafka delivers the message again; it is never lost.
 /// </remarks>
 public sealed class AnnuityActivatedHandler(
-    IInboxRepository inbox,
-    IPaymentInstructionsUnitOfWork unitOfWork,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
     ILogger<AnnuityActivatedHandler> logger)
@@ -35,6 +33,7 @@ public sealed class AnnuityActivatedHandler(
     public async Task<StoreActivationResult> SaveToInboxAsync(ConsumedMessage message, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
 
         Guid? eventId = ActivationJson.TryReadEventId(message.Payload);
         InboxMessage inboxMessage = InboxMessage.Receive(
@@ -46,7 +45,7 @@ public sealed class AnnuityActivatedHandler(
             timeProvider.GetUtcNow().UtcDateTime,
             message.TraceParent);
 
-        if (!await TrySaveAsync(inboxMessage, cancellationToken))
+        if (!await TrySaveAsync(unitOfWork, inboxMessage, cancellationToken))
         {
             metrics.RecordInboxReceived(MetricOutcomes.Duplicate);
             logger.LogInformation(
@@ -73,15 +72,15 @@ public sealed class AnnuityActivatedHandler(
     /// False when the message was already received: rejected and moved out of the inbox (checked here), or still
     /// in the inbox (its unique indexes refuse the save).
     /// </summary>
-    private async Task<bool> TrySaveAsync(InboxMessage inboxMessage, CancellationToken cancellationToken)
+    private async Task<bool> TrySaveAsync(IPaymentInstructionsUnitOfWork unitOfWork, InboxMessage inboxMessage, CancellationToken cancellationToken)
     {
         // A rejected message has left the inbox, so the inbox's unique indexes can't catch its redelivery: check here.
-        if (await inbox.IsAlreadyRejectedAsync(inboxMessage, cancellationToken))
+        if (await unitOfWork.InboxRepository.IsAlreadyRejectedAsync(inboxMessage, cancellationToken))
         {
             return false;
         }
 
-        inbox.Add(inboxMessage);
+        unitOfWork.InboxRepository.Add(inboxMessage);
         try
         {
             await unitOfWork.SaveChangesAsync(cancellationToken);

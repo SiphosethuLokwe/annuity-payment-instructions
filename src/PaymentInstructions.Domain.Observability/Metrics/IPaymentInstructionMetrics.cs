@@ -76,13 +76,13 @@ public interface IPaymentInstructionMetrics
 
     /// <summary>
     /// Records one call to the Payment Service: which call (submit or status), its outcome and how long it took.
-    /// Called by <c>PaymentServiceClient</c>.
+    /// Called by <c>PaymentClient</c>.
     /// </summary>
     void RecordPaymentServiceCall(string operation, string outcome, double seconds);
 
     /// <summary>
     /// Sets 1 while the circuit breaker is open (calls to the Payment Service are stopped for a while because too
-    /// many failed), 0 when it closes. Set from the Polly callbacks in <c>PaymentServiceRegistration</c>.
+    /// many failed), 0 when it closes. Set from the Polly callbacks in <c>AddResilientHttpClient</c>.
     /// </summary>
     void SetCircuitBreakerOpen(bool open);
 

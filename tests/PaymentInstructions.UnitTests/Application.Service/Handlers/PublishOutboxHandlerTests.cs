@@ -133,8 +133,11 @@ public sealed class PublishOutboxHandlerTests
     /// <summary>
     /// Builds the handler with the mocked store and publisher and a fixed clock.
     /// </summary>
-    private PublishOutboxHandler Handler() =>
-        new(_store.Object, _publisher.Object, _unitOfWork, TestData.Processing(), _time, _metrics, NullLogger<PublishOutboxHandler>.Instance);
+    private PublishOutboxHandler Handler()
+    {
+        _unitOfWork.OutboxStore = _store.Object;
+        return new(_publisher.Object, _unitOfWork, TestData.Processing(), _time, _metrics, NullLogger<PublishOutboxHandler>.Instance);
+    }
 
     /// <summary>
     /// An outbox event with the given id.

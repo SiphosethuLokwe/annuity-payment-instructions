@@ -11,5 +11,5 @@ publish "$ANNUITY" "$(activation_json "$ANNUITY")"
 steps \
   "activation consumer| saved to the inbox.| $BP_CONSUMER" \
   "instruction creator| instruction created as Pending.| $BP_CREATOR" \
-  "instruction submitter| POST -> 422 INVALID_BANK_ACCOUNT -> Failed. Not retried: the same request would get the same answer.| $BP_SUBMITTER (then PaymentServiceClient.ClassifySubmissionAsync, the 400/422 branch)" \
+  "instruction submitter| POST -> 422 INVALID_BANK_ACCOUNT -> Failed. Not retried: the same request would get the same answer.| $BP_SUBMITTER (then PaymentClient.ClassifySubmissionAsync, the 400/422 branch)" \
   "outbox publisher| status events Pending, Submitting, Failed.| $BP_PUBLISHER"

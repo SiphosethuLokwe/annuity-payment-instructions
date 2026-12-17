@@ -5,14 +5,13 @@ using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Application.Service.Mappers;
 using PaymentInstructions.Application.Service.Tracing;
-using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Interfaces;
 using PaymentInstructions.Domain.Entities.Enums;
-using PaymentInstructions.Domain.Interfaces;
+using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
-using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Domain.UnitOfWork.Exceptions;
+using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
 
@@ -29,9 +28,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// transaction, no HTTP inside it) and then, per instruction, the lease renewal and the outcome.
 /// </remarks>
 public sealed class SubmitDueInstructionsHandler(
-    IPaymentInstructionRepository instructions,
-    IPaymentInstructionsUnitOfWork unitOfWork,
-    IPaymentServiceClient paymentService,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
+    IPaymentClientFactory paymentClientFactory,
     RetryBackoff backoff,
     IOptions<ProcessingOptions> options,
     TimeProvider timeProvider,
@@ -48,7 +46,10 @@ public sealed class SubmitDueInstructionsHandler(
     /// </summary>
     public async Task<int> SubmitPendingInstructionsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<PaymentInstruction> claimed = await ClaimPendingInstructionsAsync(cancellationToken);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
+        IPaymentClient paymentClient = paymentClientFactory.Create();
+
+        IReadOnlyList<PaymentInstruction> claimed = await ClaimPendingInstructionsAsync(unitOfWork, cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -62,12 +63,12 @@ public sealed class SubmitDueInstructionsHandler(
             try
             {
                 // Renew and save the lease first. If that fails, reconciliation has taken the row: don't send.
-                if (!await TryRenewLeaseAsync(instruction, cancellationToken))
+                if (!await TryRenewLeaseAsync(unitOfWork, instruction, cancellationToken))
                 {
                     continue;
                 }
 
-                await SendToPaymentServiceAsync(instruction, cancellationToken);
+                await SendToPaymentServiceAsync(unitOfWork, paymentClient, instruction, cancellationToken);
                 submitted++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -91,7 +92,7 @@ public sealed class SubmitDueInstructionsHandler(
     /// The transaction ends before any HTTP call, so no database lock is held while waiting on the Payment Service.
     /// From here on, the Submitting status and the lease are what keep other workers away.
     /// </remarks>
-    private async Task<IReadOnlyList<PaymentInstruction>> ClaimPendingInstructionsAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<PaymentInstruction>> ClaimPendingInstructionsAsync(IPaymentInstructionsUnitOfWork unitOfWork, CancellationToken cancellationToken)
     {
         try
         {
@@ -99,7 +100,7 @@ public sealed class SubmitDueInstructionsHandler(
                 async ct =>
                 {
                     DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
-                    IReadOnlyList<PaymentInstruction> due = await instructions.LockDueForSubmissionAsync(_options.BatchSize, nowUtc, ct);
+                    IReadOnlyList<PaymentInstruction> due = await unitOfWork.PaymentInstructionRepository.LockDueForSubmissionAsync(_options.BatchSize, nowUtc, ct);
                     foreach (PaymentInstruction instruction in due)
                     {
                         instruction.ClaimForSubmission(nowUtc, _options.SubmissionLease, Actor);
@@ -127,7 +128,7 @@ public sealed class SubmitDueInstructionsHandler(
     /// This is the fencing check: a worker that was slow or paused can't send an instruction someone else now owns.
     /// Logged as "taken over by reconciliation before it was sent" with metric outcome <c>lease_lost</c>.
     /// </remarks>
-    private async Task<bool> TryRenewLeaseAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task<bool> TryRenewLeaseAsync(IPaymentInstructionsUnitOfWork unitOfWork, PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         instruction.RenewLease(timeProvider.GetUtcNow().UtcDateTime, _options.SubmissionLease);
         try
@@ -149,14 +150,14 @@ public sealed class SubmitDueInstructionsHandler(
     /// accepted = Succeeded, refused = Failed, didn't get through = Pending (retry), don't know = Unknown (check, never resend).
     /// </summary>
     /// <remarks>
-    /// <c>PaymentServiceClient</c> decides which HTTP results are which. The outcome, its audit row and its event are
+    /// <c>PaymentClient</c> decides which HTTP results are which. The outcome, its audit row and its event are
     /// saved together.
     /// </remarks>
-    private async Task SendToPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task SendToPaymentServiceAsync(IPaymentInstructionsUnitOfWork unitOfWork, IPaymentClient paymentClient, PaymentInstruction instruction, CancellationToken cancellationToken)
     {
         logger.LogInformation("Submitting {InstructionReference}, attempt {Attempt}", instruction.Reference, instruction.SubmissionAttempts);
 
-        SubmissionOutcome outcome = await paymentService.SubmitAsync(instruction.ToSubmission(), cancellationToken);
+        SubmissionOutcome outcome = await paymentClient.SubmitAsync(instruction.ToSubmission(), cancellationToken);
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
 
         switch (outcome.Kind)

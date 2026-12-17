@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using PaymentInstructions.Application.Authentication.Interfaces;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Constants;
 using PaymentInstructions.Domain.Interfaces;
 using PaymentInstructions.Presentation.Api;
 
@@ -46,8 +47,8 @@ public sealed class EndToEndHost(string connectionString, HttpMessageHandler pay
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<IEventPublisher>(Publisher);
-            services.AddSingleton<ITokenProvider, StaticTokenProvider>();
-            services.Configure<HttpClientFactoryOptions>(nameof(IPaymentServiceClient), options =>
+            services.AddSingleton<IAuthenticationClient, StaticAuthenticationClient>();
+            services.Configure<HttpClientFactoryOptions>(PaymentClientConstants.HttpClientName, options =>
                 options.HttpMessageHandlerBuilderActions.Add(handlerBuilder => handlerBuilder.PrimaryHandler = paymentServiceHandler));
         });
     }

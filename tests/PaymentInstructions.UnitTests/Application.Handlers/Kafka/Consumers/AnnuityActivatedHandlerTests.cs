@@ -31,7 +31,7 @@ public sealed class StoreActivationMessageHandlerTests
     public StoreActivationMessageHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(new FakePaymentInstructionRepository(), _inbox);
-        _handler = new AnnuityActivatedHandler(_inbox, _unitOfWork, new FakeTimeProvider(TestData.Now), _metrics, NullLogger<AnnuityActivatedHandler>.Instance);
+        _handler = new AnnuityActivatedHandler(_unitOfWork, new FakeTimeProvider(TestData.Now), _metrics, NullLogger<AnnuityActivatedHandler>.Instance);
     }
 
     [Fact]

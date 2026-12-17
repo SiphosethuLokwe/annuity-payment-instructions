@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\PaymentInstructions.Application.Authentication\PaymentInstructions.Application.Authentication.csproj" />
+    <ProjectReference Include="..\PaymentInstructions.Application.HttpService\PaymentInstructions.Application.HttpService.csproj" />
     <ProjectReference Include="..\PaymentInstructions.Application.Models\PaymentInstructions.Application.Models.csproj" />
     <ProjectReference Include="..\PaymentInstructions.Domain.Interfaces\PaymentInstructions.Domain.Interfaces.csproj" />
     <ProjectReference Include="..\PaymentInstructions.Domain.Models\PaymentInstructions.Domain.Models.csproj" />

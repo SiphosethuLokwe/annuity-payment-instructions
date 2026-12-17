@@ -3,12 +3,14 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Microsoft.Extensions.Http;
 using PaymentInstructions.Application.Authentication.Exceptions;
+using PaymentInstructions.Application.Authentication.Interfaces;
 using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Application.Thirdparty.PaymentApi.Clients;
 using PaymentInstructions.Application.Thirdparty.PaymentApi.Constants;
 using PaymentInstructions.Application.Thirdparty.PaymentApi.Extensions;
-using PaymentInstructions.Domain.Interfaces;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Interfaces;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
 using PaymentInstructions.UnitTests.Support;
@@ -16,7 +18,7 @@ using PaymentInstructions.UnitTests.Support;
 namespace PaymentInstructions.UnitTests.Application.Thirdparty.PaymentApi.Clients;
 
 /// <summary>
-/// Unit tests for <c>PaymentServiceClient</c>: how each Payment Service response is classified. This is the heart of
+/// Unit tests for <c>PaymentClient</c>: how each Payment Service response is classified. This is the heart of
 /// "never pay twice".
 /// </summary>
 /// <remarks>
@@ -24,7 +26,7 @@ namespace PaymentInstructions.UnitTests.Application.Thirdparty.PaymentApi.Client
 /// could have been processed, so check before doing anything (Unknown). Some tests go through the real Polly pipeline
 /// to prove the POST is never retried automatically while the read-only GET is.
 /// </remarks>
-public sealed class PaymentServiceClientTests
+public sealed class PaymentClientTests
 {
     /// <summary>
     /// The P-12345 payment used by every submit test.
@@ -168,12 +170,15 @@ public sealed class PaymentServiceClientTests
     [Fact]
     public async Task SubmitAsync_TokenUnavailable_IsTransientBecauseNothingWasSent()
     {
-        StubHttpHandler handler = new StubHttpHandler().Throw(new TokenAcquisitionException("idp down"));
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.OK);
+        Mock<IAuthenticationClient> authentication = new();
+        authentication.Setup(a => a.GetBearerTokenAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new TokenAcquisitionException("idp down"));
 
-        SubmissionOutcome outcome = await Client(handler).SubmitAsync(Submission, CancellationToken.None);
+        SubmissionOutcome outcome = await Client(handler, authentication.Object).SubmitAsync(Submission, CancellationToken.None);
 
         Assert.Equal(SubmissionOutcomeKind.TransientFailure, outcome.Kind);
         Assert.Equal(PaymentServiceOutcomeCodes.TokenUnavailable, outcome.Code);
+        Assert.Empty(handler.Requests);
     }
 
     /// <summary>
@@ -352,31 +357,69 @@ public sealed class PaymentServiceClientTests
     }
 
     /// <summary>
-    /// The client on its own, talking to the stub handler, with no retry or timeout pipeline.
+    /// Every request carries the bearer token from the authentication client.
     /// </summary>
-    private static PaymentServiceClient Client(StubHttpHandler handler) =>
-        new(
-            new HttpClient(handler) { BaseAddress = new Uri("http://payment-service") },
-            new Mock<IPaymentInstructionMetrics>().Object,
-            NullLogger<PaymentServiceClient>.Instance);
+    [Fact]
+    public async Task SubmitAsync_SendsTheBearerToken()
+    {
+        StubHttpHandler handler = new StubHttpHandler().Respond(HttpStatusCode.OK, """{"paymentId":"PAY-889","reference":"P-12345","status":"Succeeded"}""");
+
+        await Client(handler).SubmitAsync(Submission, CancellationToken.None);
+
+        Assert.Equal("Bearer test-token", Assert.Single(handler.Requests).Headers.Authorization?.ToString());
+    }
 
     /// <summary>
-    /// The client as registered in production, with the real Polly pipeline (300 ms timeout, short retry delay),
-    /// talking to the stub handler.
+    /// The factory hands every caller the same client.
     /// </summary>
-    private static IPaymentServiceClient PipelineClient(StubHttpHandler handler)
+    [Fact]
+    public void Create_CalledTwice_ReturnsTheSameClient()
+    {
+        IPaymentClientFactory factory = Services(new StubHttpHandler()).GetRequiredService<IPaymentClientFactory>();
+
+        Assert.Same(factory.Create(), factory.Create());
+    }
+
+    /// <summary>
+    /// The client on its own, talking to the stub handler, with no retry or timeout pipeline.
+    /// </summary>
+    private static PaymentClient Client(StubHttpHandler handler, IAuthenticationClient? authentication = null) =>
+        new(
+            new StubResilientHttpClientFactory(handler, new Uri("http://payment-service")),
+            authentication ?? StaticToken(),
+            new Mock<IPaymentInstructionMetrics>().Object,
+            NullLogger<PaymentClient>.Instance);
+
+    /// <summary>
+    /// The client as registered in production (factory, named resilient client, real Polly pipeline with a 300 ms
+    /// timeout and short retry delay), talking to the stub handler.
+    /// </summary>
+    private static IPaymentClient PipelineClient(StubHttpHandler handler) =>
+        Services(handler).GetRequiredService<IPaymentClientFactory>().Create();
+
+    private static ServiceProvider Services(StubHttpHandler handler)
     {
         ServiceCollection services = new();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(new Mock<IPaymentInstructionMetrics>().Object);
+        services.AddSingleton(StaticToken());
         services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new PaymentServiceOptions
         {
             BaseAddress = new Uri("http://payment-service"),
             AttemptTimeout = TimeSpan.FromMilliseconds(300),
             StatusRetryBaseDelay = TimeSpan.FromMilliseconds(10),
         }));
-        services.AddPaymentServiceHttpClient().ConfigurePrimaryHttpMessageHandler(() => handler);
-        return services.BuildServiceProvider().GetRequiredService<IPaymentServiceClient>();
+        services.AddPaymentClientWithoutOptions();
+        services.Configure<HttpClientFactoryOptions>(PaymentClientConstants.HttpClientName, options =>
+            options.HttpMessageHandlerBuilderActions.Add(builder => builder.PrimaryHandler = handler));
+        return services.BuildServiceProvider();
+    }
+
+    private static IAuthenticationClient StaticToken()
+    {
+        Mock<IAuthenticationClient> authentication = new();
+        authentication.Setup(a => a.GetBearerTokenAsync(It.IsAny<CancellationToken>())).ReturnsAsync("test-token");
+        return authentication.Object;
     }
 }

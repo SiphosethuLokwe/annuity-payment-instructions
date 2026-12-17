@@ -1,12 +1,42 @@
+using Moq;
 using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
 namespace PaymentInstructions.UnitTests.Fakes;
 
-/// <summary>Collects what a real save would turn into audit rows and outbox events.</summary>
-internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructions, FakeInboxRepository inbox) : IPaymentInstructionsUnitOfWork
+/// <summary>
+/// Collects what a real save would turn into audit rows and outbox events. It is also its own factory, so a handler's
+/// every run gets this same object and the test can look at it afterwards.
+/// </summary>
+internal sealed class FakeUnitOfWork(FakePaymentInstructionRepository instructions, FakeInboxRepository inbox)
+    : IPaymentInstructionsUnitOfWork, IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork>
 {
+    public IInboxRepository InboxRepository => inbox;
+
+    public IPaymentInstructionRepository PaymentInstructionRepository => instructions;
+
+    public IReferenceGenerator ReferenceGenerator { get; set; } = new SequenceReferenceGenerator();
+
+    public IOutboxStore OutboxStore { get; set; } = new Mock<IOutboxStore>().Object;
+
+    public IArchiveStore ArchiveStore { get; set; } = new Mock<IArchiveStore>().Object;
+
+    /// <summary>How many units of work the handler created.</summary>
+    public int CreateCount { get; private set; }
+
+    /// <summary>How many units of work the handler disposed; should equal <see cref="CreateCount"/>.</summary>
+    public int DisposeCount { get; private set; }
+
+    public IPaymentInstructionsUnitOfWork Create()
+    {
+        CreateCount++;
+        return this;
+    }
+
+    public void Dispose() => DisposeCount++;
+
     /// <summary>
     /// Every status change that was saved: what the real save would write as audit rows and outbox events.
     /// </summary>

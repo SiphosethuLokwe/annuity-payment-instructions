@@ -1,6 +1,6 @@
 namespace PaymentInstructions.Domain.Models;
 
-/// <summary>The answer to "what happened to this payment?" from <c>IPaymentServiceClient.GetStatusAsync</c>.</summary>
+/// <summary>The answer to "what happened to this payment?" from <c>IPaymentClient.GetStatusAsync</c>.</summary>
 /// <remarks>
 /// <c>ReconcileInstructionsHandler</c> picks the next step from <see cref="Kind"/>: Succeeded, Failed, resend
 /// (NotFound) or check again later (Inconclusive).

@@ -9,6 +9,7 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <!-- Every PaymentInstructions.* source project lets the two test projects (and Moq) see its internals. -->
   <ItemGroup Condition="$(MSBuildProjectName.StartsWith('PaymentInstructions.')) And !$(MSBuildProjectName.EndsWith('Tests'))">

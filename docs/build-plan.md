@@ -39,7 +39,7 @@ src/
   PaymentInstructions.Application.Models/        Configuration/: every options class
   PaymentInstructions.Application.Constants/     identifier patterns, frequency codes, health-check tags
   PaymentInstructions.Application.Helpers/       activation JSON parsing, retry backoff
-  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: token provider + bearer handler
+  PaymentInstructions.Application.Authentication/ OAuth2 client credentials: token provider + token added by the client before each call
   PaymentInstructions.Application.Thirdparty.PaymentApi/     the Payment Service client and its resilience pipeline
   PaymentInstructions.Application.Thirdparty.EligibilityApi/ the eligibility stub
 
@@ -99,7 +99,7 @@ scripts/  publish-activation, get-token, set-mock-behaviour
 24. [TEST] SQL Server integration tests (Testcontainers): unique indexes stop duplicates; one active instruction per annuity; claims with `UPDLOCK, READPAST` never hand one row to two workers; status transitions write audit + outbox in the same transaction; archive moves only finished rows; enum values match the lookup tables.
 25. [IMPL] Repositories, claim queries, unit of work that turns transitions into audit + outbox rows, archive SQL.
 26. [TEST] Payment client tests against a stub handler: 2xx, 4xx, 5xx, timeout → `Unknown`, connection refused → transient, no retry on POST.
-27. [IMPL] `PaymentServiceClient` + resilience pipeline, `ClientCredentialsTokenProvider` (cached, refreshed 30 s early) + bearer handler.
+27. [IMPL] `PaymentClient` + resilience pipeline, `AuthenticationClient` (cached, refreshed 30 s early) + token added by the client before each call.
 28. [TEST] Token provider tests: cached, refreshed early, failure surfaces clearly.
 29. [IMPL] Kafka producer (outbox), Vault `VAULT:path:key` configuration resolution, eligibility stub, prometheus-net metrics.
 

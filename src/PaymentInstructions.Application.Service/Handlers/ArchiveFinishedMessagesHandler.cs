@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
+using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
 
@@ -16,7 +16,7 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// keeping the history in the archive schema.
 /// </remarks>
 public sealed class ArchiveFinishedMessagesHandler(
-    IArchiveStore store,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     IOptions<ArchiveOptions> options,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
@@ -40,23 +40,24 @@ public sealed class ArchiveFinishedMessagesHandler(
                 $"Inbox retention ({_options.InboxRetention}) must be longer than the activation topic retention ({_options.ActivationTopicRetention}), or a redelivered message could create a duplicate.");
         }
 
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         logger.LogInformation("Archive run started");
 
         int inboxRows = await MoveInBatchesAsync(
-            (cutOff, batch, ct) => store.ArchiveInboxBatchAsync(cutOff, batch, ct),
+            (cutOff, batch, ct) => unitOfWork.ArchiveStore.ArchiveInboxBatchAsync(cutOff, batch, ct),
             nowUtc - _options.InboxRetention,
             cancellationToken);
         metrics.RecordArchived(MetricOutcomes.TableInbox, inboxRows);
 
         int rejectedRows = await MoveInBatchesAsync(
-            (cutOff, batch, ct) => store.ArchiveRejectedBatchAsync(cutOff, batch, ct),
+            (cutOff, batch, ct) => unitOfWork.ArchiveStore.ArchiveRejectedBatchAsync(cutOff, batch, ct),
             nowUtc - _options.InboxRetention,
             cancellationToken);
         metrics.RecordArchived(MetricOutcomes.TableRejectedInbox, rejectedRows);
 
         int outboxRows = await MoveInBatchesAsync(
-            (cutOff, batch, ct) => store.ArchiveOutboxBatchAsync(cutOff, batch, ct),
+            (cutOff, batch, ct) => unitOfWork.ArchiveStore.ArchiveOutboxBatchAsync(cutOff, batch, ct),
             nowUtc - _options.OutboxRetention,
             cancellationToken);
         metrics.RecordArchived(MetricOutcomes.TableOutbox, outboxRows);

@@ -5,7 +5,7 @@ namespace PaymentInstructions.Application.Authentication.Exceptions;
 /// reached.
 /// </summary>
 /// <remarks>
-/// Thrown by <c>ClientCredentialsTokenProvider</c> before any request leaves the service. <c>PaymentServiceClient</c>
+/// Thrown by <c>AuthenticationClient</c> before any request leaves the service. <c>PaymentClient</c>
 /// catches it and reports <c>TOKEN_UNAVAILABLE</c>: a safe retry for a submission (nothing was sent) and an
 /// inconclusive check for a status lookup.
 /// </remarks>

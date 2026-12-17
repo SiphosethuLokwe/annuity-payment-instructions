@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace PaymentInstructions.Application.Models.Configuration;
 
 /// <summary>This service's own OAuth2 client, used to call the Payment Service. The secret comes from Vault.</summary>
-/// <remarks>Read by <c>ClientCredentialsTokenProvider</c> (<c>OAuthClient</c> section).</remarks>
+/// <remarks>Read by <c>AuthenticationClient</c> (<c>OAuthClient</c> section).</remarks>
 public sealed record OAuthClientOptions
 {
     public const string SectionName = "OAuthClient";
@@ -28,4 +28,7 @@ public sealed record OAuthClientOptions
 
     /// <summary>Fetch a new token this long before the current one expires, so it never expires mid-request.</summary>
     public TimeSpan RefreshBeforeExpiry { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long to wait for the token endpoint before giving up (the request is then not sent onwards).</summary>
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 }

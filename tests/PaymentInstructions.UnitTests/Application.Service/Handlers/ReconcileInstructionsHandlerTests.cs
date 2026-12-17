@@ -23,7 +23,7 @@ public sealed class ReconcileInstructionsHandlerTests
     private readonly FakeInboxRepository _inbox = new();
     private readonly FakePaymentInstructionRepository _instructions = new();
     private readonly FakeUnitOfWork _unitOfWork;
-    private readonly FakePaymentServiceClient _paymentService = new();
+    private readonly FakePaymentClient _paymentService = new();
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
@@ -281,7 +281,6 @@ public sealed class ReconcileInstructionsHandlerTests
     /// </summary>
     private ReconcileInstructionsHandler Handler(int maxReconciliationAttempts = 10) =>
         new(
-            _instructions,
             _unitOfWork,
             _paymentService,
             TestData.Backoff(),

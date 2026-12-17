@@ -24,7 +24,7 @@ public sealed class SubmitDueInstructionsHandlerTests
     private readonly FakeInboxRepository _inbox = new();
     private readonly FakePaymentInstructionRepository _instructions = new();
     private readonly FakeUnitOfWork _unitOfWork;
-    private readonly FakePaymentServiceClient _paymentService = new();
+    private readonly FakePaymentClient _paymentService = new();
     private readonly FakeMetrics _metrics = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
 
@@ -34,6 +34,22 @@ public sealed class SubmitDueInstructionsHandlerTests
     public SubmitDueInstructionsHandlerTests()
     {
         _unitOfWork = new FakeUnitOfWork(_instructions, _inbox);
+    }
+
+    /// <summary>
+    /// Each run creates its own unit of work from the factory and disposes it (TFG pattern), so its DbContext never
+    /// outlives the run.
+    /// </summary>
+    [Fact]
+    public async Task SubmitDueAsync_EveryRun_CreatesAndDisposesOneUnitOfWork()
+    {
+        Pending();
+        _paymentService.SubmitOutcomes.Enqueue(new SubmissionOutcome { Kind = SubmissionOutcomeKind.Accepted, ExternalPaymentId = "PAY-889", Code = "OK" });
+
+        await Handler().SubmitPendingInstructionsAsync(CancellationToken.None);
+
+        Assert.Equal(1, _unitOfWork.CreateCount);
+        Assert.Equal(1, _unitOfWork.DisposeCount);
     }
 
     [Fact]
@@ -251,7 +267,6 @@ public sealed class SubmitDueInstructionsHandlerTests
     /// </summary>
     private SubmitDueInstructionsHandler Handler(int maxSubmissionAttempts = 5) =>
         new(
-            _instructions,
             _unitOfWork,
             _paymentService,
             TestData.Backoff(),

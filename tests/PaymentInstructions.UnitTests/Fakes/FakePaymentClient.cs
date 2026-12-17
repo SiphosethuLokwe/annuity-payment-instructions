@@ -1,4 +1,4 @@
-using PaymentInstructions.Domain.Interfaces;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Interfaces;
 using PaymentInstructions.Domain.Models;
 
 namespace PaymentInstructions.UnitTests.Fakes;
@@ -6,8 +6,11 @@ namespace PaymentInstructions.UnitTests.Fakes;
 /// <summary>
 /// Stands in for the Payment Service. Tests queue the outcome of each call and check what was sent.
 /// </summary>
-internal sealed class FakePaymentServiceClient : IPaymentServiceClient
+internal sealed class FakePaymentClient : IPaymentClient, IPaymentClientFactory
 {
+    /// <summary>The factory hands out this fake, so tests keep one object to queue answers on.</summary>
+    public IPaymentClient Create() => this;
+
     /// <summary>
     /// The answers to the next submissions, in order. A submission with nothing queued fails the test.
     /// </summary>
