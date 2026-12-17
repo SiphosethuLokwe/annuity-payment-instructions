@@ -136,5 +136,5 @@ public sealed class CancelInstructionHandlerTests
     /// Builds the handler with the fakes and a fixed clock.
     /// </summary>
     private CancelInstructionHandler Handler() =>
-        new(_instructions, _unitOfWork, _time, _metrics, NullLogger<CancelInstructionHandler>.Instance);
+        new(_unitOfWork, _time, _metrics, NullLogger<CancelInstructionHandler>.Instance);
 }

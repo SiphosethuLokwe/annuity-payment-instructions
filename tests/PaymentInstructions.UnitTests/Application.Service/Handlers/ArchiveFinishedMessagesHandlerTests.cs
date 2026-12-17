@@ -96,5 +96,5 @@ public sealed class ArchiveFinishedMessagesHandlerTests
     /// Builds the handler with the mocked archive store, the given options and a fixed clock.
     /// </summary>
     private ArchiveFinishedMessagesHandler Handler(ArchiveOptions options) =>
-        new(_store.Object, Microsoft.Extensions.Options.Options.Create(options), _time, _metrics, NullLogger<ArchiveFinishedMessagesHandler>.Instance);
+        new(new FakeUnitOfWork(new FakePaymentInstructionRepository(), new FakeInboxRepository()) { ArchiveStore = _store.Object }, Microsoft.Extensions.Options.Options.Create(options), _time, _metrics, NullLogger<ArchiveFinishedMessagesHandler>.Instance);
 }

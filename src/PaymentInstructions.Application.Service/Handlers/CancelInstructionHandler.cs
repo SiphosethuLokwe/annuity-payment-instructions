@@ -4,7 +4,6 @@ using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Enums;
 using PaymentInstructions.Domain.Entities.Exceptions;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
@@ -22,8 +21,7 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// after it was loaded, so a cancel never overwrites a send that has started.
 /// </remarks>
 public sealed class CancelInstructionHandler(
-    IPaymentInstructionRepository instructions,
-    IPaymentInstructionsUnitOfWork unitOfWork,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
     ILogger<CancelInstructionHandler> logger)
@@ -35,9 +33,10 @@ public sealed class CancelInstructionHandler(
     public async Task<CancelInstructionResult> CancelAsync(CancelInstructionCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
         logger.LogInformation("Operator {Actor} asked to cancel instruction {InstructionId}", command.Actor, command.InstructionId);
 
-        PaymentInstruction? instruction = await instructions.GetAsync(command.InstructionId, cancellationToken);
+        PaymentInstruction? instruction = await unitOfWork.PaymentInstructionRepository.GetAsync(command.InstructionId, cancellationToken);
         if (instruction is null)
         {
             return CancelInstructionResult.NotFound;

@@ -8,6 +8,7 @@
     <Project Path="src/PaymentInstructions.Application.Events/PaymentInstructions.Application.Events.csproj" />
     <Project Path="src/PaymentInstructions.Application.Handlers/PaymentInstructions.Application.Handlers.csproj" />
     <Project Path="src/PaymentInstructions.Application.Helpers/PaymentInstructions.Application.Helpers.csproj" />
+    <Project Path="src/PaymentInstructions.Application.HttpService/PaymentInstructions.Application.HttpService.csproj" />
     <Project Path="src/PaymentInstructions.Application.Models/PaymentInstructions.Application.Models.csproj" />
     <Project Path="src/PaymentInstructions.Application.Service/PaymentInstructions.Application.Service.csproj" />
     <Project Path="src/PaymentInstructions.Application.Thirdparty.EligibilityApi/PaymentInstructions.Application.Thirdparty.EligibilityApi.csproj" />

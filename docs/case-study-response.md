@@ -268,4 +268,4 @@ All of these are identified by **references**: P-12345, ANN-100245, event ids, t
 3. `unavailable 10`: backoff, then `ManualReview`, and the alert in Prometheus.
 4. A duplicate event (one instruction), a malformed message (dead-letter table), a suspended annuity (rejection event).
 5. Security: a call without a token gets `401` at the gateway; a Kafka ACL denial.
-6. Code tour: `PaymentInstruction` (state machine), `SubmitDueInstructionsHandler` (claim, then call), `PaymentServiceClient` (outcome classification), and the end-to-end P-12345 test.
+6. Code tour: `PaymentInstruction` (state machine), `SubmitDueInstructionsHandler` (claim, then call), `PaymentClient` (outcome classification), and the end-to-end P-12345 test.

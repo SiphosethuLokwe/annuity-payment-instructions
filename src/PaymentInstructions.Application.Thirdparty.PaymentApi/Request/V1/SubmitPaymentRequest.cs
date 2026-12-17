@@ -1,0 +1,25 @@
+namespace PaymentInstructions.Application.Thirdparty.PaymentApi.Request.V1;
+
+/// <summary>
+/// The JSON body of <c>POST /payments</c>. The reference also goes in the <c>Idempotency-Key</c> header.
+/// </summary>
+/// <remarks>
+/// Must be identical on every retry of the same instruction: a different body with the same key gets
+/// <c>IDEMPOTENCY_KEY_REUSED</c>.
+/// </remarks>
+internal sealed record SubmitPaymentRequest
+{
+    public required string Reference { get; init; }
+
+    public required string AnnuityId { get; init; }
+
+    public required decimal Amount { get; init; }
+
+    public required string Currency { get; init; }
+
+    public required string Frequency { get; init; }
+
+    public required int PaymentDay { get; init; }
+
+    public required string BankAccountId { get; init; }
+}

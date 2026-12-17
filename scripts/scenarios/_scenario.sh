@@ -75,6 +75,6 @@ steps() {
 # Breakpoint locations, so every scenario names them the same way.
 BP_CONSUMER="ActivationConsumerWorker.SaveToInboxThenStoreOffsetAsync -> AnnuityActivatedHandler.SaveToInboxAsync"
 BP_CREATOR="CreateInstructionFromInboxHandler.ValidateAndCreateInstructionAsync"
-BP_SUBMITTER="SubmitDueInstructionsHandler.SendToPaymentServiceAsync -> PaymentServiceClient.SubmitAsync"
-BP_RECONCILER="ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync -> PaymentServiceClient.GetStatusAsync"
+BP_SUBMITTER="SubmitDueInstructionsHandler.SendToPaymentServiceAsync -> PaymentClient.SubmitAsync"
+BP_RECONCILER="ReconcileInstructionsHandler.CheckStatusWithPaymentServiceAsync -> PaymentClient.GetStatusAsync"
 BP_PUBLISHER="PublishOutboxHandler.PublishUnsentEventsAsync"

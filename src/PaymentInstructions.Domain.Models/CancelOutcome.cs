@@ -1,6 +1,6 @@
 namespace PaymentInstructions.Domain.Models;
 
-/// <summary>The answer to "please cancel this payment" from <c>IPaymentServiceClient.CancelAsync</c>.</summary>
+/// <summary>The answer to "please cancel this payment" from <c>IPaymentClient.CancelAsync</c>.</summary>
 /// <remarks>
 /// <c>ReconcileInstructionsHandler</c> picks the next step from <see cref="Kind"/>: Cancelled, back to Succeeded
 /// (Refused), ManualReview (NotFound) or try again later (Inconclusive).

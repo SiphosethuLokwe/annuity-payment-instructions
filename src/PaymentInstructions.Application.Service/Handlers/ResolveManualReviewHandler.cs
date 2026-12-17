@@ -3,7 +3,6 @@ using PaymentInstructions.Application.Service.Models;
 using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Entities.Exceptions;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Domain.UnitOfWork.Exceptions;
 
@@ -19,8 +18,7 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// the request and the caller's scope.
 /// </remarks>
 public sealed class ResolveManualReviewHandler(
-    IPaymentInstructionRepository instructions,
-    IPaymentInstructionsUnitOfWork unitOfWork,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     TimeProvider timeProvider,
     IPaymentInstructionMetrics metrics,
     ILogger<ResolveManualReviewHandler> logger)
@@ -32,10 +30,11 @@ public sealed class ResolveManualReviewHandler(
     public async Task<ManualReviewResult> ResolveAsync(ResolveManualReviewCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
         string decision = MetricDecision(command.Decision);
         logger.LogInformation("Operator {Actor} decided {Decision} for instruction {InstructionId}", command.Actor, command.Decision, command.InstructionId);
 
-        PaymentInstruction? instruction = await instructions.GetAsync(command.InstructionId, cancellationToken);
+        PaymentInstruction? instruction = await unitOfWork.PaymentInstructionRepository.GetAsync(command.InstructionId, cancellationToken);
         if (instruction is null)
         {
             return ManualReviewResult.NotFound;

@@ -1,17 +1,29 @@
 using Microsoft.EntityFrameworkCore.Storage;
+using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 using PaymentInstructions.Infrastructure.Persistence.Context;
+using PaymentInstructions.Infrastructure.Persistence.Repositories;
 
 namespace PaymentInstructions.Infrastructure.Persistence.UnitOfWork;
 
 /// <summary>
-/// The handlers' way to save and to run work in a transaction, without depending on EF Core. Wraps the one
-/// <c>PaymentInstructionsDbContext</c> of the current scope.
+/// One DbContext and the repositories over it. Created by <see cref="PaymentInstructionsUnitOfWorkFactory"/>; disposing
+/// it disposes the DbContext.
 /// </summary>
-internal sealed class PaymentInstructionsUnitOfWork(PaymentInstructionsDbContext db) : IPaymentInstructionsUnitOfWork
+internal sealed class PaymentInstructionsUnitOfWork(PaymentInstructionsDbContext context) : IPaymentInstructionsUnitOfWork
 {
+    public IInboxRepository InboxRepository { get; } = new InboxRepository(context);
+
+    public IPaymentInstructionRepository PaymentInstructionRepository { get; } = new PaymentInstructionRepository(context);
+
+    public IReferenceGenerator ReferenceGenerator { get; } = new ReferenceGenerator(context);
+
+    public IOutboxStore OutboxStore { get; } = new OutboxStore(context);
+
+    public IArchiveStore ArchiveStore { get; } = new ArchiveStore(context);
+
     /// <summary>Saves every pending change in one transaction, with audit rows and events added (see <c>PaymentInstructionsDbContext.SaveChangesAsync</c>).</summary>
-    public Task SaveChangesAsync(CancellationToken cancellationToken) => db.SaveChangesAsync(cancellationToken);
+    public Task SaveChangesAsync(CancellationToken cancellationToken) => context.SaveChangesAsync(cancellationToken);
 
     /// <summary>
     /// Runs <paramref name="work"/> inside one database transaction and commits if it finishes. If it throws, the
@@ -25,16 +37,16 @@ internal sealed class PaymentInstructionsUnitOfWork(PaymentInstructionsDbContext
     {
         ArgumentNullException.ThrowIfNull(work);
 
-        await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
         T result = await work(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
 
-    /// <summary>Forgets every unsaved change and every loaded entity in this scope.</summary>
-    /// <remarks>
-    /// Called by the handlers after a failed save (a concurrency conflict or a database error), so the half-done
-    /// changes aren't saved by accident with the next item in the batch.
-    /// </remarks>
-    public void DiscardChanges() => db.ChangeTracker.Clear();
+    /// <summary>
+    /// Forgets every unsaved change, so a failed item's half-done changes aren't saved with the next item in the batch.
+    /// </summary>
+    public void DiscardChanges() => context.ChangeTracker.Clear();
+
+    public void Dispose() => context.Dispose();
 }

@@ -6,7 +6,7 @@ namespace PaymentInstructions.Application.Models.Configuration;
 /// Where the Payment Service is and how hard to try when calling it (<c>PaymentService</c> section): timeout,
 /// status-check retries and circuit breaker.
 /// </summary>
-/// <remarks>Read by <c>PaymentServiceRegistration</c> to build the HTTP client and its resilience pipeline.</remarks>
+/// <remarks>Mapped onto the resilient client by <c>AddPaymentClient</c> (Thirdparty.PaymentApi <c>ServiceCollectionExtensions</c>).</remarks>
 public sealed record PaymentServiceOptions
 {
     public const string SectionName = "PaymentService";

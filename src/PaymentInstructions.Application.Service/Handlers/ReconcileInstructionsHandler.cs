@@ -4,12 +4,11 @@ using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Models.Configuration;
 using PaymentInstructions.Application.Service.Tracing;
-using PaymentInstructions.Domain.Entities;
+using PaymentInstructions.Application.Thirdparty.PaymentApi.Interfaces;
 using PaymentInstructions.Domain.Entities.Enums;
-using PaymentInstructions.Domain.Interfaces;
+using PaymentInstructions.Domain.Entities;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
@@ -25,9 +24,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// safe: we find out what really happened before doing anything else.
 /// </remarks>
 public sealed class ReconcileInstructionsHandler(
-    IPaymentInstructionRepository instructions,
-    IPaymentInstructionsUnitOfWork unitOfWork,
-    IPaymentServiceClient paymentService,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
+    IPaymentClientFactory paymentClientFactory,
     RetryBackoff backoff,
     IOptions<ProcessingOptions> options,
     TimeProvider timeProvider,
@@ -44,7 +42,10 @@ public sealed class ReconcileInstructionsHandler(
     /// </summary>
     public async Task<int> ReconcileUnknownInstructionsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<PaymentInstruction> claimed = await ClaimUnknownInstructionsAsync(cancellationToken);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
+        IPaymentClient paymentClient = paymentClientFactory.Create();
+
+        IReadOnlyList<PaymentInstruction> claimed = await ClaimUnknownInstructionsAsync(unitOfWork, cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -59,11 +60,11 @@ public sealed class ReconcileInstructionsHandler(
             {
                 if (instruction.Status == PaymentInstructionStatus.CancelRequested)
                 {
-                    await CancelWithPaymentServiceAsync(instruction, cancellationToken);
+                    await CancelWithPaymentServiceAsync(unitOfWork, paymentClient, instruction, cancellationToken);
                 }
                 else
                 {
-                    await CheckStatusWithPaymentServiceAsync(instruction, cancellationToken);
+                    await CheckStatusWithPaymentServiceAsync(unitOfWork, paymentClient, instruction, cancellationToken);
                 }
 
 
@@ -88,7 +89,7 @@ public sealed class ReconcileInstructionsHandler(
     /// Saving here changes each row's RowVersion. That is what stops a paused submit worker: its lease renewal save
     /// now fails and it doesn't send.
     /// </remarks>
-    private async Task<IReadOnlyList<PaymentInstruction>> ClaimUnknownInstructionsAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<PaymentInstruction>> ClaimUnknownInstructionsAsync(IPaymentInstructionsUnitOfWork unitOfWork, CancellationToken cancellationToken)
     {
         try
         {
@@ -96,7 +97,7 @@ public sealed class ReconcileInstructionsHandler(
                 async ct =>
                 {
                     DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
-                    IReadOnlyList<PaymentInstruction> due = await instructions.LockDueForReconciliationAsync(_options.BatchSize, nowUtc, ct);
+                    IReadOnlyList<PaymentInstruction> due = await unitOfWork.PaymentInstructionRepository.LockDueForReconciliationAsync(_options.BatchSize, nowUtc, ct);
                     foreach (PaymentInstruction instruction in due)
                     {
                         if (instruction.IsLeaseExpired(nowUtc))
@@ -131,9 +132,9 @@ public sealed class ReconcileInstructionsHandler(
     /// "Paid" without a payment id is treated as no clear answer: we only mark Succeeded with proof. After 10 checks
     /// with no clear answer the instruction goes to ManualReview, logged as an error.
     /// </remarks>
-    private async Task CheckStatusWithPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task CheckStatusWithPaymentServiceAsync(IPaymentInstructionsUnitOfWork unitOfWork, IPaymentClient paymentClient, PaymentInstruction instruction, CancellationToken cancellationToken)
     {
-        StatusLookup lookup = await paymentService.GetStatusAsync(instruction.Reference, cancellationToken);
+        StatusLookup lookup = await paymentClient.GetStatusAsync(instruction.Reference, cancellationToken);
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
 
         switch (lookup.Kind)
@@ -184,9 +185,9 @@ public sealed class ReconcileInstructionsHandler(
     /// Unlike a payment, sending the cancel again is safe: cancelling twice leaves it cancelled. After the attempt limit
     /// (<c>Processing:MaxReconciliationAttempts</c>) the instruction goes to ManualReview, logged as an error.
     /// </remarks>
-    private async Task CancelWithPaymentServiceAsync(PaymentInstruction instruction, CancellationToken cancellationToken)
+    private async Task CancelWithPaymentServiceAsync(IPaymentInstructionsUnitOfWork unitOfWork, IPaymentClient paymentClient, PaymentInstruction instruction, CancellationToken cancellationToken)
     {
-        CancelOutcome outcome = await paymentService.CancelAsync(instruction.Reference, cancellationToken);
+        CancelOutcome outcome = await paymentClient.CancelAsync(instruction.Reference, cancellationToken);
         DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
 
         switch (outcome.Kind)

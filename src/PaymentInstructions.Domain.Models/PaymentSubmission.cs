@@ -3,7 +3,7 @@ namespace PaymentInstructions.Domain.Models;
 /// <summary>The body we POST to the Payment Service for one instruction.</summary>
 /// <remarks>
 /// Built from the instruction by <c>SubmitDueInstructionsHandler</c> (<c>ToSubmission</c>) and sent by
-/// <c>PaymentServiceClient</c>. Only what the Payment Service needs: no internal ids or attempt counts.
+/// <c>PaymentClient</c>. Only what the Payment Service needs: no internal ids or attempt counts.
 /// </remarks>
 public sealed record PaymentSubmission
 {

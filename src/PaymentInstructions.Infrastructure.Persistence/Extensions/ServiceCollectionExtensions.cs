@@ -19,16 +19,18 @@ public static class ServiceCollectionExtensions
     /// <summary>The name of the database health check, reported on <c>/health/ready</c>.</summary>
     public const string DatabaseHealthCheck = "database";
 
-    /// <summary>The DbContext, repositories, unit of work and the database health check.</summary>
+    /// <summary>The DbContext factory, the unit of work factory, the read store and the database health check.</summary>
     /// <remarks>
-    /// Called by <c>DependencyRegistration.AddPaymentInstructionServices</c> in the API. Everything is scoped: one
-    /// DbContext per request or per worker iteration, so each job run starts with an empty change tracker. Fails at
-    /// startup if the connection string is missing, rather than on the first query. The health check is tagged
-    /// "ready", so the service reports not-ready while the database is unreachable.
+    /// Called by <c>DependencyRegistration.AddPaymentInstructionServices</c> in the API. Handlers get
+    /// <c>IUnitOfWorkFactory&lt;IPaymentInstructionsUnitOfWork&gt;</c> and create a unit of work (its own DbContext and
+    /// repositories) per run, as in TFG. The read store, used only by the query endpoints and the status gauge, stays a
+    /// scoped service on a scoped DbContext: reads need no transaction boundary. Fails at startup if the connection
+    /// string is missing. The health check is tagged "ready", so the service reports not-ready while the database is
+    /// unreachable.
     /// </remarks>
     public static IServiceCollection AddPersistence(this IServiceCollection services)
     {
-        services.AddDbContext<PaymentInstructionsDbContext>((provider, options) =>
+        services.AddDbContextFactory<PaymentInstructionsDbContext>((provider, options) =>
         {
             string? connectionString = provider.GetRequiredService<IConfiguration>().GetConnectionString(ConnectionStringName);
             if (string.IsNullOrWhiteSpace(connectionString))
@@ -39,12 +41,8 @@ public static class ServiceCollectionExtensions
             options.UseSqlServer(connectionString);
         });
 
-        services.AddScoped<IPaymentInstructionsUnitOfWork, PaymentInstructionsUnitOfWork>();
-        services.AddScoped<IInboxRepository, InboxRepository>();
-        services.AddScoped<IPaymentInstructionRepository, PaymentInstructionRepository>();
-        services.AddScoped<IReferenceGenerator, ReferenceGenerator>();
-        services.AddScoped<IOutboxStore, OutboxStore>();
-        services.AddScoped<IArchiveStore, ArchiveStore>();
+        services.AddScoped(provider => provider.GetRequiredService<IDbContextFactory<PaymentInstructionsDbContext>>().CreateDbContext());
+        services.AddSingleton<IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork>, PaymentInstructionsUnitOfWorkFactory>();
         services.AddScoped<IPaymentInstructionReadStore, PaymentInstructionReadStore>();
 
         services.AddHealthChecks().AddDbContextCheck<PaymentInstructionsDbContext>(DatabaseHealthCheck, tags: [HealthCheckTags.Ready]);

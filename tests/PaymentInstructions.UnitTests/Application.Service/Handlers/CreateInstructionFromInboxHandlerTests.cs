@@ -304,11 +304,8 @@ public sealed class CreateInstructionFromInboxHandlerTests
     /// </summary>
     private CreateInstructionFromInboxHandler Handler(int maxEligibilityAttempts = 5) =>
         new(
-            _inbox,
-            _instructions,
             _unitOfWork,
             _eligibility,
-            new SequenceReferenceGenerator(),
             new AnnuityActivatedV1Validator(Microsoft.Extensions.Options.Options.Create(new ActivationValidationOptions())),
             TestData.Backoff(),
             TestData.Processing(maxEligibilityAttempts: maxEligibilityAttempts),

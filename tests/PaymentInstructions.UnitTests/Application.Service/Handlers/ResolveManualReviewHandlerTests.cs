@@ -139,5 +139,5 @@ public sealed class ResolveManualReviewHandlerTests
     /// Builds the handler with the fakes and a fixed clock.
     /// </summary>
     private ResolveManualReviewHandler Handler() =>
-        new(_instructions, _unitOfWork, _time, _metrics, NullLogger<ResolveManualReviewHandler>.Instance);
+        new(_unitOfWork, _time, _metrics, NullLogger<ResolveManualReviewHandler>.Instance);
 }

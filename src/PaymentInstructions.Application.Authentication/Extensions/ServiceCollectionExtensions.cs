@@ -1,30 +1,29 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using PaymentInstructions.Application.Authentication.Clients;
-using PaymentInstructions.Application.Authentication.Handlers;
+using PaymentInstructions.Application.Authentication.Constants;
 using PaymentInstructions.Application.Authentication.Interfaces;
+using PaymentInstructions.Application.HttpService.Extensions;
 using PaymentInstructions.Application.Models.Configuration;
 
 namespace PaymentInstructions.Application.Authentication.Extensions;
 
-/// <summary>Registers the outgoing authentication pieces with dependency injection.</summary>
+/// <summary>Registers the outgoing authentication client with dependency injection.</summary>
 public static class ServiceCollectionExtensions
 {
-    /// <summary>OAuth2 client credentials: a cached access token and the handler that adds it to outgoing calls.</summary>
+    /// <summary>The cached client credentials token and its resilient HTTP client.</summary>
     /// <remarks>
-    /// Called at startup by <c>DependencyRegistration</c> (Presentation.Api). The options are validated on start, so a missing token endpoint or client id
-    /// stops the app straight away instead of failing on the first payment. <c>DependencyRegistration</c> then adds
-    /// <see cref="BearerTokenHandler"/> to the Payment Service client's pipeline.
+    /// Called at startup by <c>DependencyRegistration</c> (Presentation.Api). The options are validated on start, so a
+    /// missing token endpoint or client id stops the app straight away instead of failing on the first payment.
     /// </remarks>
     public static IServiceCollection AddAuthenticationClient(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<OAuthClientOptions>().Bind(configuration.GetSection(OAuthClientOptions.SectionName)).ValidateDataAnnotations().ValidateOnStart();
 
-        // The provider is a singleton (it holds the cached token); it asks the factory for a client per token request.
-        services.AddHttpClient(ClientCredentialsTokenProvider.HttpClientName);
-        services.AddSingleton<ITokenProvider, ClientCredentialsTokenProvider>();
-        services.AddTransient<BearerTokenHandler>();
-
-        return services;
+        return services
+            .AddSingleton<IAuthenticationClient, AuthenticationClient>()
+            .AddResilientHttpClient(AuthenticationClientConstants.HttpClientName, (provider, options) =>
+                options.Timeout = provider.GetRequiredService<IOptions<OAuthClientOptions>>().Value.Timeout);
     }
 }

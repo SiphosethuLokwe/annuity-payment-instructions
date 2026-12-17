@@ -15,7 +15,6 @@ using PaymentInstructions.Domain.Interfaces;
 using PaymentInstructions.Domain.Interfaces.Exceptions;
 using PaymentInstructions.Domain.Models;
 using PaymentInstructions.Domain.Observability.Metrics;
-using PaymentInstructions.Domain.Repository;
 using PaymentInstructions.Domain.UnitOfWork;
 
 namespace PaymentInstructions.Application.Service.Handlers;
@@ -27,11 +26,8 @@ namespace PaymentInstructions.Application.Service.Handlers;
 /// only "annuity system unavailable" is retried.
 /// </remarks>
 public sealed class CreateInstructionFromInboxHandler(
-    IInboxRepository inbox,
-    IPaymentInstructionRepository instructions,
-    IPaymentInstructionsUnitOfWork unitOfWork,
+    IUnitOfWorkFactory<IPaymentInstructionsUnitOfWork> unitOfWorkFactory,
     IAnnuityEligibilityService eligibility,
-    IReferenceGenerator references,
     IValidator<AnnuityActivatedV1> validator,
     RetryBackoff backoff,
     IOptions<ProcessingOptions> options,
@@ -55,7 +51,9 @@ public sealed class CreateInstructionFromInboxHandler(
     /// </remarks>
     public async Task<int> CreateInstructionsFromInboxAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<long> claimed = await ClaimReceivedMessagesAsync(cancellationToken);
+        using IPaymentInstructionsUnitOfWork unitOfWork = unitOfWorkFactory.Create();
+
+        IReadOnlyList<long> claimed = await ClaimReceivedMessagesAsync(unitOfWork, cancellationToken);
         if (claimed.Count == 0)
         {
             return 0;
@@ -68,7 +66,7 @@ public sealed class CreateInstructionFromInboxHandler(
         {
             try
             {
-                if (await ValidateAndCreateInstructionAsync(inboxMessageId, cancellationToken))
+                if (await ValidateAndCreateInstructionAsync(unitOfWork, inboxMessageId, cancellationToken))
                 {
                     processed++;
                 }
@@ -93,7 +91,7 @@ public sealed class CreateInstructionFromInboxHandler(
     /// Returns only the ids: each message is loaded again just before it's handled, after the claim transaction has
     /// committed and released its locks. The 30 s <c>Defer</c> is what keeps other copies away from then on.
     /// </remarks>
-    private async Task<IReadOnlyList<long>> ClaimReceivedMessagesAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<long>> ClaimReceivedMessagesAsync(IPaymentInstructionsUnitOfWork unitOfWork, CancellationToken cancellationToken)
     {
         try
         {
@@ -101,7 +99,7 @@ public sealed class CreateInstructionFromInboxHandler(
                 async ct =>
                 {
                     DateTime nowUtc = timeProvider.GetUtcNow().UtcDateTime;
-                    IReadOnlyList<InboxMessage> due = await inbox.LockDueAsync(_options.BatchSize, nowUtc, ct);
+                    IReadOnlyList<InboxMessage> due = await unitOfWork.InboxRepository.LockDueAsync(_options.BatchSize, nowUtc, ct);
                     if (due.Count == 0)
                     {
                         return [];
@@ -130,9 +128,9 @@ public sealed class CreateInstructionFromInboxHandler(
     /// Handles one inbox message from start to finish: reject it, schedule a retry, or create the instruction.
     /// Returns false only if the message is gone or no longer Received (another worker finished it).
     /// </summary>
-    private async Task<bool> ValidateAndCreateInstructionAsync(long inboxMessageId, CancellationToken cancellationToken)
+    private async Task<bool> ValidateAndCreateInstructionAsync(IPaymentInstructionsUnitOfWork unitOfWork, long inboxMessageId, CancellationToken cancellationToken)
     {
-        InboxMessage? message = await inbox.GetAsync(inboxMessageId, cancellationToken);
+        InboxMessage? message = await unitOfWork.InboxRepository.GetAsync(inboxMessageId, cancellationToken);
         if (message is null || message.Status != InboxMessageStatus.Received)
         {
             return false;
@@ -141,9 +139,9 @@ public sealed class CreateInstructionFromInboxHandler(
         // Continue the trace the activation arrived with, so this step joins the publisher's trace.
         using Activity? activity = InstructionTracing.Start(InstructionTracing.CreateOperation, message.TraceParent);
 
-        if (await inbox.IsAlreadyRejectedAsync(message, cancellationToken))
+        if (await unitOfWork.InboxRepository.IsAlreadyRejectedAsync(message, cancellationToken))
         {
-            await RemoveDuplicateAsync(message, cancellationToken);
+            await RemoveDuplicateAsync(unitOfWork, message, cancellationToken);
             return true;
         }
 
@@ -153,7 +151,7 @@ public sealed class CreateInstructionFromInboxHandler(
         // Cheapest checks first; each failure is a final rejection (it would fail the same way on a retry).
         if (activation is null || message.EventId is null)
         {
-            await RejectInboxMessageAsync(message, InboxRejectionReason.MalformedPayload, "Payload is not a valid AnnuityActivated JSON object with an eventId.", null, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.MalformedPayload, "Payload is not a valid AnnuityActivated JSON object with an eventId.", null, nowUtc, cancellationToken);
             return true;
         }
 
@@ -161,7 +159,7 @@ public sealed class CreateInstructionFromInboxHandler(
 
         if (activation.SchemaVersion != EventTypes.SchemaVersion)
         {
-            await RejectInboxMessageAsync(message, InboxRejectionReason.UnsupportedSchemaVersion, $"schemaVersion {activation.SchemaVersion} is not supported.", annuityId, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.UnsupportedSchemaVersion, $"schemaVersion {activation.SchemaVersion} is not supported.", annuityId, nowUtc, cancellationToken);
             return true;
         }
 
@@ -169,7 +167,7 @@ public sealed class CreateInstructionFromInboxHandler(
         if (!validation.IsValid)
         {
             string detail = string.Join("; ", validation.Errors.Select(e => $"{e.PropertyName}: {e.ErrorMessage}"));
-            await RejectInboxMessageAsync(message, InboxRejectionReason.InvalidPayload, detail, annuityId, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.InvalidPayload, detail, annuityId, nowUtc, cancellationToken);
             return true;
         }
 
@@ -181,41 +179,41 @@ public sealed class CreateInstructionFromInboxHandler(
         }
         catch (EligibilityUnavailableException ex)
         {
-            await ScheduleRetryOrFailAsync(message, EligibilityUnavailableCode, ex, nowUtc, cancellationToken);
+            await ScheduleRetryOrFailAsync(unitOfWork, message, EligibilityUnavailableCode, ex, nowUtc, cancellationToken);
             return true;
         }
 
         if (eligibilityResult.Outcome == EligibilityOutcome.NotFound)
         {
-            await RejectInboxMessageAsync(message, InboxRejectionReason.AnnuityNotFound, "Annuity is not known to the annuity domain.", annuityId, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.AnnuityNotFound, "Annuity is not known to the annuity domain.", annuityId, nowUtc, cancellationToken);
             return true;
         }
 
         if (eligibilityResult.Outcome == EligibilityOutcome.NotEligible)
         {
-            await RejectInboxMessageAsync(message, InboxRejectionReason.NotEligible, eligibilityResult.Reason ?? "Annuity is not eligible for payment.", annuityId, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.NotEligible, eligibilityResult.Reason ?? "Annuity is not eligible for payment.", annuityId, nowUtc, cancellationToken);
             return true;
         }
 
         // One live instruction per annuity. If two messages race past this check, the unique index
         // UX_PaymentInstruction_ActivePerAnnuity refuses the second save; it is retried and then rejected here.
-        PaymentInstructionStatus? liveStatus = await instructions.GetActiveInstructionStatusAsync(activation.AnnuityId!, cancellationToken);
+        PaymentInstructionStatus? liveStatus = await unitOfWork.PaymentInstructionRepository.GetActiveInstructionStatusAsync(activation.AnnuityId!, cancellationToken);
 
         // A correction in progress: the live instruction is being cancelled at the Payment Service. Wait for it
         // rather than reject, and create nothing yet, because the old one may still pay until the cancel is confirmed.
         if (liveStatus == PaymentInstructionStatus.CancelRequested)
         {
-            await ScheduleRetryOrFailAsync(message, CancelInProgressCode, null, nowUtc, cancellationToken);
+            await ScheduleRetryOrFailAsync(unitOfWork, message, CancelInProgressCode, null, nowUtc, cancellationToken);
             return true;
         }
 
         if (liveStatus is not null)
         {
-            await RejectInboxMessageAsync(message, InboxRejectionReason.ActiveInstructionExists, "Annuity already has an active payment instruction.", annuityId, nowUtc, cancellationToken);
+            await RejectInboxMessageAsync(unitOfWork, message, InboxRejectionReason.ActiveInstructionExists, "Annuity already has an active payment instruction.", annuityId, nowUtc, cancellationToken);
             return true;
         }
 
-        await SaveNewInstructionAsync(message, activation, nowUtc, cancellationToken);
+        await SaveNewInstructionAsync(unitOfWork, message, activation, nowUtc, cancellationToken);
         return true;
     }
 
@@ -227,14 +225,14 @@ public sealed class CreateInstructionFromInboxHandler(
     /// The id is a GUID v7 (time-ordered), made in code so it is known before the save. A reference taken from the
     /// sequence is never reused, even if this save fails, so there can be gaps; that's fine.
     /// </remarks>
-    private async Task SaveNewInstructionAsync(InboxMessage message, AnnuityActivatedV1 activation, DateTime nowUtc, CancellationToken cancellationToken)
+    private async Task SaveNewInstructionAsync(IPaymentInstructionsUnitOfWork unitOfWork, InboxMessage message, AnnuityActivatedV1 activation, DateTime nowUtc, CancellationToken cancellationToken)
     {
         if (!PaymentFrequencyCodes.TryParse(activation.PaymentFrequency, out PaymentFrequency frequency))
         {
             throw new InvalidOperationException("The validator should have rejected an unknown payment frequency.");
         }
 
-        string reference = await references.NextAsync(cancellationToken);
+        string reference = await unitOfWork.ReferenceGenerator.NextAsync(cancellationToken);
 
         PaymentInstruction instruction = PaymentInstruction.Create(
             new NewPaymentInstruction
@@ -253,7 +251,7 @@ public sealed class CreateInstructionFromInboxHandler(
             nowUtc,
             WorkerNames.InstructionCreator);
 
-        await instructions.AddAsync(instruction, cancellationToken);
+        await unitOfWork.PaymentInstructionRepository.AddAsync(instruction, cancellationToken);
         message.MarkProcessed(instruction.Id, nowUtc);
 
         // One transaction: the instruction, its audit row and outbox event, and the inbox row marked Processed.
@@ -276,6 +274,7 @@ public sealed class CreateInstructionFromInboxHandler(
     /// did the right thing.
     /// </remarks>
     private async Task RejectInboxMessageAsync(
+        IPaymentInstructionsUnitOfWork unitOfWork,
         InboxMessage message,
         InboxRejectionReason reason,
         string detail,
@@ -286,7 +285,7 @@ public sealed class CreateInstructionFromInboxHandler(
         RejectedInboxMessage rejected = message.Reject(reason, detail, annuityId, nowUtc);
 
         // One save: the row leaves the inbox for RejectedInboxMessage, and the rejection event goes to the outbox.
-        inbox.MoveToRejected(message, rejected);
+        unitOfWork.InboxRepository.MoveToRejected(message, rejected);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         metrics.RecordInboxProcessed(MetricOutcomes.Rejected);
@@ -303,7 +302,7 @@ public sealed class CreateInstructionFromInboxHandler(
     /// cancelled for a correction. Keeps the message Received and schedules the next try with backoff. After
     /// <c>Processing:MaxEligibilityAttempts</c> (5) it is marked Failed for a person to look at.
     /// </summary>
-    private async Task ScheduleRetryOrFailAsync(InboxMessage message, string errorCode, Exception? ex, DateTime nowUtc, CancellationToken cancellationToken)
+    private async Task ScheduleRetryOrFailAsync(IPaymentInstructionsUnitOfWork unitOfWork, InboxMessage message, string errorCode, Exception? ex, DateTime nowUtc, CancellationToken cancellationToken)
     {
         DateTime nextAttemptAtUtc = nowUtc + backoff.DelayFor(message.ProcessingAttempts + 1);
         message.RecordTransientFailure(errorCode, nowUtc, nextAttemptAtUtc, _options.MaxEligibilityAttempts);
@@ -321,9 +320,9 @@ public sealed class CreateInstructionFromInboxHandler(
     }
 
     /// <summary>A redelivery that reached the inbox while the original was being rejected; the original already produced the rejection.</summary>
-    private async Task RemoveDuplicateAsync(InboxMessage message, CancellationToken cancellationToken)
+    private async Task RemoveDuplicateAsync(IPaymentInstructionsUnitOfWork unitOfWork, InboxMessage message, CancellationToken cancellationToken)
     {
-        inbox.RemoveDuplicate(message);
+        unitOfWork.InboxRepository.RemoveDuplicate(message);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         metrics.RecordInboxProcessed(MetricOutcomes.Duplicate);

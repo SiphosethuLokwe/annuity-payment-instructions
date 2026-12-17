@@ -1,3 +1,5 @@
+using PaymentInstructions.Domain.Repository;
+
 namespace PaymentInstructions.Domain.UnitOfWork;
 
 /// <summary>
@@ -6,10 +8,21 @@ namespace PaymentInstructions.Domain.UnitOfWork;
 /// </summary>
 /// <remarks>
 /// The repositories only stage changes; this is the one place they are written, so a change and its audit row and
-/// event are all saved or none are. Implemented by <c>PaymentInstructionsUnitOfWork</c> over the EF Core DbContext.
+/// event are all saved or none are. Created by <see cref="IUnitOfWorkFactory{TUnitOfWork}"/> (TFG pattern) over its own
+/// EF Core DbContext, which is disposed with it. Implemented by <c>PaymentInstructionsUnitOfWork</c>.
 /// </remarks>
-public interface IPaymentInstructionsUnitOfWork
+public interface IPaymentInstructionsUnitOfWork : IDisposable
 {
+    IInboxRepository InboxRepository { get; }
+
+    IPaymentInstructionRepository PaymentInstructionRepository { get; }
+
+    IReferenceGenerator ReferenceGenerator { get; }
+
+    IOutboxStore OutboxStore { get; }
+
+    IArchiveStore ArchiveStore { get; }
+
     /// <summary>
     /// Writes every staged change (plus its audit rows and outbox events) in one database transaction.
     /// Throws <c>ConcurrencyConflictException</c> if someone else changed a row first, or

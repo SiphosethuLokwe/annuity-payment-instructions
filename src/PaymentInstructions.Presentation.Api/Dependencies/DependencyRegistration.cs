@@ -1,5 +1,4 @@
 using PaymentInstructions.Application.Authentication.Extensions;
-using PaymentInstructions.Application.Authentication.Handlers;
 using PaymentInstructions.Application.BackgroundJobs.Extensions;
 using PaymentInstructions.Application.Helpers;
 using PaymentInstructions.Application.Service.Extensions;
@@ -18,8 +17,8 @@ internal static class DependencyRegistration
     /// <summary>Wires the projects together; each project registers its own services.</summary>
     /// <remarks>
     /// Called by <c>Program.BuildAsync</c>. <c>TimeProvider</c> and <c>IRandomSource</c> are registered here so tests
-    /// can swap in a fake clock and fixed randomness. <c>BearerTokenHandler</c> is added to the Payment Service
-    /// HttpClient, so every call to it carries our Keycloak token.
+    /// can swap in a fake clock and fixed randomness. Outgoing HTTP resilience (retry, circuit breaker, timeout) is
+    /// defined once, in <c>Application.HttpService</c>'s <c>AddResilientHttpClient</c>, used by both clients below.
     /// </remarks>
     public static IServiceCollection AddPaymentInstructionServices(this IServiceCollection services, IConfiguration configuration)
     {
@@ -29,7 +28,7 @@ internal static class DependencyRegistration
         services.AddApplicationServices(configuration);
         services.AddBackgroundJobs(configuration);
         services.AddAuthenticationClient(configuration);
-        services.AddPaymentApi(configuration).AddHttpMessageHandler<BearerTokenHandler>();
+        services.AddPaymentClient(configuration);
         services.AddEligibilityApi(configuration);
         services.AddPersistence();
         services.AddKafka(configuration);

@@ -51,3 +51,7 @@ dotnet_diagnostic.IDE0005.severity = suggestion
 [**/Migrations/*.cs]
 generated_code = true
 dotnet_analyzer_diagnostic.severity = none
+
+[tests/**/*.cs]
+# Test classes hold fake units of work whose Dispose only counts calls; there is nothing to release
+dotnet_diagnostic.CA1001.severity = none

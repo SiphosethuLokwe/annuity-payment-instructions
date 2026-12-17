@@ -115,12 +115,12 @@ internal sealed class PrometheusPaymentInstructionMetrics : IPaymentInstructionM
 
     /// <summary>
     /// How long one Payment Service call took, by operation (submit or status) and outcome. Called by
-    /// <c>PaymentServiceClient</c>.
+    /// <c>PaymentClient</c>.
     /// </summary>
     public void RecordPaymentServiceCall(string operation, string outcome, double seconds) =>
         _paymentServiceDuration.WithLabels(operation, outcome).Observe(seconds);
 
-    /// <summary>1 while the Payment Service circuit breaker is open, 0 otherwise. Set by the pipeline in <c>PaymentServiceRegistration</c>.</summary>
+    /// <summary>1 while the Payment Service circuit breaker is open, 0 otherwise. Set by the pipeline in <c>AddResilientHttpClient</c>.</summary>
     public void SetCircuitBreakerOpen(bool open) => _circuitOpen.Set(open ? 1 : 0);
 
     /// <summary>A Kafka consumer error (connection, broker, consume). Called by <c>ActivationConsumerWorker</c>.</summary>
