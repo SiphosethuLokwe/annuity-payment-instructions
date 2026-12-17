@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Microsoft.Extensions.Http;
@@ -354,6 +355,38 @@ public sealed class PaymentClientTests
 
         Assert.Equal(CancelOutcomeKind.Inconclusive, outcome.Kind);
         Assert.Equal("TIMEOUT", outcome.Code);
+    }
+
+    /// <summary>
+    /// Every exception from a call is logged as an error with the exception attached, for submit, status and cancel,
+    /// even though it is turned into an outcome instead of being thrown.
+    /// </summary>
+    [Theory]
+    [InlineData("submit")]
+    [InlineData("status")]
+    [InlineData("cancel")]
+    public async Task EveryCall_WhenItThrows_LogsAnErrorWithTheException(string operation)
+    {
+        TaskCanceledException timeout = new("timed out");
+        StubHttpHandler handler = new StubHttpHandler().Throw(timeout);
+        Mock<ILogger<PaymentClient>> logger = new();
+        logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        PaymentClient client = new(
+            new StubResilientHttpClientFactory(handler, new Uri("http://payment-service")),
+            StaticToken(),
+            new Mock<IPaymentInstructionMetrics>().Object,
+            logger.Object);
+
+        _ = operation switch
+        {
+            "submit" => (object)await client.SubmitAsync(Submission, CancellationToken.None),
+            "status" => await client.GetStatusAsync("P-12345", CancellationToken.None),
+            _ => await client.CancelAsync("P-12345", CancellationToken.None),
+        };
+
+        logger.Verify(
+            l => l.Log(LogLevel.Error, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), timeout, It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
     }
 
     /// <summary>

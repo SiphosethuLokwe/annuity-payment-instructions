@@ -118,35 +118,33 @@ internal sealed class PaymentClient(
         catch (TokenAcquisitionException ex)
         {
             // Thrown by the authentication client before anything left the service: safe to resend.
-            logger.LogWarning(ex, "No token for the Payment Service; the request was not sent");
-            return Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.TokenUnavailable);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.TokenUnavailable));
         }
-        catch (BrokenCircuitException)
+        catch (BrokenCircuitException ex)
         {
             // The circuit breaker is open after too many failures, so the call was refused locally: not sent.
-            return Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.CircuitOpen);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.CircuitOpen));
         }
-        catch (TimeoutRejectedException)
+        catch (TimeoutRejectedException ex)
         {
             // We stopped waiting, but the Payment Service may still have processed it: must check, not resend.
-            return Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Timeout));
         }
         catch (HttpRequestException ex) when (IsNotSent(ex))
         {
             // No connection was ever made (refused, DNS, TLS), so the request can't have arrived.
-            return Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.ConnectionRefused);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.TransientFailure, PaymentServiceOutcomeCodes.ConnectionRefused));
         }
         catch (HttpRequestException ex)
         {
             // The connection broke after it was made: the request may have arrived and been processed.
-            logger.LogWarning(ex, "Connection to the Payment Service failed after the request may have been sent");
-            return Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.ConnectionDropped);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.ConnectionDropped));
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             // Cancelled, but not by us (our token isn't cancelled): treated as a timeout, so Unknown.
             // If we are shutting down, the exception is not caught and the lease covers the instruction.
-            return Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.SubmitOperation, submission.Reference, Submission(SubmissionOutcomeKind.Unknown, PaymentServiceOutcomeCodes.Timeout));
         }
     }
 
@@ -165,24 +163,23 @@ internal sealed class PaymentClient(
         }
         catch (TokenAcquisitionException ex)
         {
-            logger.LogWarning(ex, "No token for the Payment Service; status not checked");
-            return Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.TokenUnavailable);
+            return Failed(ex, PaymentClientConstants.StatusOperation, reference, Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.TokenUnavailable));
         }
-        catch (BrokenCircuitException)
+        catch (BrokenCircuitException ex)
         {
-            return Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.CircuitOpen);
+            return Failed(ex, PaymentClientConstants.StatusOperation, reference, Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.CircuitOpen));
         }
-        catch (TimeoutRejectedException)
+        catch (TimeoutRejectedException ex)
         {
-            return Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.StatusOperation, reference, Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout));
         }
         catch (HttpRequestException ex)
         {
-            return Lookup(StatusLookupKind.Inconclusive, IsNotSent(ex) ? PaymentServiceOutcomeCodes.ConnectionRefused : PaymentServiceOutcomeCodes.ConnectionDropped);
+            return Failed(ex, PaymentClientConstants.StatusOperation, reference, Lookup(StatusLookupKind.Inconclusive, IsNotSent(ex) ? PaymentServiceOutcomeCodes.ConnectionRefused : PaymentServiceOutcomeCodes.ConnectionDropped));
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.StatusOperation, reference, Lookup(StatusLookupKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout));
         }
     }
 
@@ -261,24 +258,23 @@ internal sealed class PaymentClient(
         }
         catch (TokenAcquisitionException ex)
         {
-            logger.LogWarning(ex, "No token for the Payment Service; cancel not sent");
-            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.TokenUnavailable);
+            return Failed(ex, PaymentClientConstants.CancelOperation, reference, Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.TokenUnavailable));
         }
-        catch (BrokenCircuitException)
+        catch (BrokenCircuitException ex)
         {
-            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.CircuitOpen);
+            return Failed(ex, PaymentClientConstants.CancelOperation, reference, Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.CircuitOpen));
         }
-        catch (TimeoutRejectedException)
+        catch (TimeoutRejectedException ex)
         {
-            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.CancelOperation, reference, Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout));
         }
         catch (HttpRequestException ex)
         {
-            return Cancel(CancelOutcomeKind.Inconclusive, IsNotSent(ex) ? PaymentServiceOutcomeCodes.ConnectionRefused : PaymentServiceOutcomeCodes.ConnectionDropped);
+            return Failed(ex, PaymentClientConstants.CancelOperation, reference, Cancel(CancelOutcomeKind.Inconclusive, IsNotSent(ex) ? PaymentServiceOutcomeCodes.ConnectionRefused : PaymentServiceOutcomeCodes.ConnectionDropped));
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout);
+            return Failed(ex, PaymentClientConstants.CancelOperation, reference, Cancel(CancelOutcomeKind.Inconclusive, PaymentServiceOutcomeCodes.Timeout));
         }
     }
 
@@ -370,6 +366,16 @@ internal sealed class PaymentClient(
 
     /// <summary>Shorthand for a cancel outcome.</summary>
     private static CancelOutcome Cancel(CancelOutcomeKind kind, string code) => new() { Kind = kind, Code = code };
+
+    /// <summary>
+    /// Logs an exception from a Payment Service call as an error, with the operation, the reference and the outcome it
+    /// was turned into, then returns that outcome. The call is not retried here: the handler acts on the outcome.
+    /// </summary>
+    private T Failed<T>(Exception exception, string operation, string reference, T outcome)
+    {
+        logger.LogError(exception, "Payment Service {Operation} for {InstructionReference} failed with {ExceptionType}; recorded as {Outcome}", operation, reference, exception.GetType().Name, outcome);
+        return outcome;
+    }
 
     /// <summary>One log line per Payment Service call with its outcome, searchable by the instruction reference.</summary>
     private void LogOutcome(string reference, string operation, string kind, string code) =>
